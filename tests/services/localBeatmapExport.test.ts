@@ -213,4 +213,48 @@ describe('localBeatmapExport', () => {
       )
     ).toBe(true)
   })
+
+  it('correctly uses online metadata and preferIdForUpstreamUpdated in isStableFolderOutdatedOrModified', async () => {
+    const { isStableFolderOutdatedOrModified } = await import(
+      '../../src/services/localBeatmapExport'
+    )
+
+    const folderPath = path.join(songsPath, '777 Test Artist - Upstream Updated')
+    fs.mkdirSync(folderPath)
+    const osuPath = path.join(folderPath, 'test.osu')
+    fs.writeFileSync(
+      osuPath,
+      'osu file format v14\n[Metadata]\nVersion:Normal\nBeatmapID:7771\nBeatmapSetID:777\n[HitObjects]\n'
+    )
+
+    const onlinePendingMeta = new Map([
+      [
+        777,
+        {
+          beatmapsetId: 777,
+          status: 0,
+          lastUpdated: '2024-05-01T00:00:00Z',
+          diffs: [{ beatmapId: 7771, diffName: 'Normal', md5: 'different-online-md5' }]
+        }
+      ]
+    ])
+
+    const resPreferId = isStableFolderOutdatedOrModified(
+      777,
+      [osuPath],
+      null,
+      onlinePendingMeta,
+      true
+    )
+    expect(resPreferId).toBe(false)
+
+    const resExportOsz = isStableFolderOutdatedOrModified(
+      777,
+      [osuPath],
+      null,
+      onlinePendingMeta,
+      false
+    )
+    expect(resExportOsz).toBe(true)
+  })
 })

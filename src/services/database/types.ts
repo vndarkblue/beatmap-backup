@@ -96,3 +96,13 @@ export interface CollectionMapCacheRecord {
   sourceHint: string | null
   lastCheckedAt: number
 }
+
+export interface OnlineBeatmapsetCacheRecord {
+  beatmapsetId: number
+  status: number
+  lastUpdated: string
+  diffHashesJson: string
+  diffNamesJson: string
+  cachedAt: number
+  expiresAt: number
+}

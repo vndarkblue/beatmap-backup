@@ -27,6 +27,11 @@ import { probeLazerPath } from './pathAutoDetect'
 import { is } from '../utils/env'
 import path from 'path'
 import fs from 'fs'
+import {
+  classifyBeatmapset,
+  type OnlineBeatmapsetMetadata,
+  type LocalBeatmapDiffInfo
+} from './onlineBeatmapService'
 
 interface DynamicRealmSchema {
   name: string
@@ -206,10 +211,42 @@ export interface LazerLocalBeatmapset {
 
 export type LazerLocalIncludeMode = 'local' | 'outdated' | 'both'
 
-export function isLazerBeatmapsetOutdatedOrModified(beatmapset: unknown): boolean {
+export function isLazerBeatmapsetOutdatedOrModified(
+  beatmapset: unknown,
+  onlineMetaBySetId?: ReadonlyMap<number, OnlineBeatmapsetMetadata | null> | null,
+  preferIdForUpstreamUpdated = true
+): boolean {
   const beatmapsRaw = readProperty(beatmapset, ['Beatmaps', 'beatmaps'])
   const beatmapsArr = toUnknownArray(beatmapsRaw)
   if (beatmapsArr.length === 0) return false
+
+  const onlineIdRaw = readProperty(beatmapset, ['OnlineID', 'onlineID'])
+  const onlineId = typeof onlineIdRaw === 'number' && onlineIdRaw > 0 ? onlineIdRaw : null
+
+  if (onlineMetaBySetId && onlineId !== null && onlineMetaBySetId.has(onlineId)) {
+    const onlineMeta = onlineMetaBySetId.get(onlineId) ?? null
+    const localDiffs: LocalBeatmapDiffInfo[] = beatmapsArr.map((bm) => {
+      const bmOnlineId = readProperty(bm, ['OnlineID', 'onlineID'])
+      const md5Raw = readProperty(bm, ['MD5Hash', 'md5Hash', 'Hash', 'md5'])
+      const diffNameRaw = readProperty(bm, [
+        'DifficultyName',
+        'difficultyName',
+        'Version',
+        'version'
+      ])
+      return {
+        beatmapId: typeof bmOnlineId === 'number' ? bmOnlineId : null,
+        diffName: typeof diffNameRaw === 'string' ? diffNameRaw : '',
+        md5: typeof md5Raw === 'string' ? md5Raw : ''
+      }
+    })
+    const classification = classifyBeatmapset({
+      localDiffs,
+      onlineMeta,
+      preferIdForUpstreamUpdated
+    })
+    return classification.category === 'export_osz'
+  }
 
   for (const beatmap of beatmapsArr) {
     const statusRaw = readProperty(beatmap, ['Status', 'status', 'StatusInt', 'statusInt'])
@@ -283,7 +320,11 @@ export const realmService = {
     }
   },
 
-  async getBeatmapsetIds(options?: { excludeOutdatedOrModified?: boolean }): Promise<number[]> {
+  async getBeatmapsetIds(options?: {
+    excludeOutdatedOrModified?: boolean
+    onlineMetaBySetId?: ReadonlyMap<number, OnlineBeatmapsetMetadata | null>
+    preferIdForUpstreamUpdated?: boolean
+  }): Promise<number[]> {
     const realmPath = getResolvedRealmPath()
     let realm: Realm | null = null
 
@@ -337,7 +378,11 @@ export const realmService = {
         if (typeof onlineId === 'number' && Number.isInteger(onlineId) && onlineId > 0) {
           if (
             options?.excludeOutdatedOrModified &&
-            isLazerBeatmapsetOutdatedOrModified(beatmapset)
+            isLazerBeatmapsetOutdatedOrModified(
+              beatmapset,
+              options?.onlineMetaBySetId,
+              options?.preferIdForUpstreamUpdated
+            )
           ) {
             scanSummary.skippedInvalidOnlineId += 1
           } else {
@@ -557,6 +602,8 @@ export const realmService = {
 
   async getLazerLocalBeatmapsets(options?: {
     includeOnly?: LazerLocalIncludeMode
+    onlineMetaBySetId?: ReadonlyMap<number, OnlineBeatmapsetMetadata | null>
+    preferIdForUpstreamUpdated?: boolean
   }): Promise<LazerLocalBeatmapset[]> {
     const includeMode: LazerLocalIncludeMode = options?.includeOnly ?? 'local'
     const realmPath = getResolvedRealmPath()
@@ -591,7 +638,11 @@ export const realmService = {
           typeof onlineId === 'number' &&
           Number.isInteger(onlineId) &&
           onlineId > 0 &&
-          isLazerBeatmapsetOutdatedOrModified(beatmapset)
+          isLazerBeatmapsetOutdatedOrModified(
+            beatmapset,
+            options?.onlineMetaBySetId,
+            options?.preferIdForUpstreamUpdated
+          )
 
         if (includeMode === 'local' && !isPureLocal) continue
         if (includeMode === 'outdated' && !isOutdatedOnline) continue

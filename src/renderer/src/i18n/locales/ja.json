@@ -95,7 +95,7 @@
       "title": "バックアップ対象",
       "onlineIds": "譜面ID",
       "localBeatmaps": "オフライン譜面",
-      "localBeatmapsTooltip": "未提出譜面、練習用カスタム難易度、osu-trainer編集、古いバージョンの譜面を.oszファイルとしてエクスポートします。",
+      "localBeatmapsTooltip": "未提出譜面、練習用カスタム難易度、osu-trainer編集、個人編集した譜面を.oszファイルとしてエクスポートします。",
 
       "localBeatmapsPending": "· オフライン譜面（カスタム難易度や古いバージョンを含む）は.oszファイルとしてエクスポートされます。コレクションは未対応です。",
 

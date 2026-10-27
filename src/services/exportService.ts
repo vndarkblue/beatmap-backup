@@ -25,6 +25,7 @@ export interface ExportOptions {
   lazer: boolean
   backupOnlineIds?: boolean
   backupLocalBeatmaps?: boolean
+  preferIdForUpstreamUpdated?: boolean
   exportOutdatedAsOsz?: boolean
   backupByCollection?: boolean
   collectionMergeMode?: CollectionMergeMode
@@ -153,7 +154,10 @@ export const exportService = {
       const includeMode = resolveLocalIncludeMode(options)
       if (options.stable) {
         if (shouldDemoteOutdatedBeatmaps(options)) {
-          const breakdown = localBeatmapExport.scanStableBeatmapFolders({ mode: includeMode })
+          const breakdown = localBeatmapExport.scanStableBeatmapFolders({
+            mode: includeMode,
+            preferIdForUpstreamUpdated: options.preferIdForUpstreamUpdated ?? true
+          })
           stableLocal = breakdown.localCount
           stableOutdated = breakdown.outdatedCount
           for (const id of breakdown.outdatedBeatmapsetIds) {
@@ -166,7 +170,8 @@ export const exportService = {
       if (options.lazer) {
         if (shouldDemoteOutdatedBeatmaps(options)) {
           const beatmapsets = await realmService.getLazerLocalBeatmapsets({
-            includeOnly: includeMode
+            includeOnly: includeMode,
+            preferIdForUpstreamUpdated: options.preferIdForUpstreamUpdated ?? true
           })
           for (const b of beatmapsets) {
             if (b.isOutdatedOrModified) {
@@ -208,7 +213,12 @@ export const exportService = {
 
       if (!options.backupByCollection && options.lazer) {
         const lazerIds = await realmService.getBeatmapsetIds(
-          shouldDemoteOutdatedBeatmaps(options) ? { excludeOutdatedOrModified: true } : undefined
+          shouldDemoteOutdatedBeatmaps(options)
+            ? {
+                excludeOutdatedOrModified: true,
+                preferIdForUpstreamUpdated: options.preferIdForUpstreamUpdated ?? true
+              }
+            : undefined
         )
         beatmapsetIds.push(...lazerIds)
       }
@@ -289,7 +299,12 @@ export const exportService = {
       if (shouldWriteOnlineBackup && !options.backupByCollection && options.lazer) {
         if (is.dev) console.log('Processing lazer beatmaps...')
         const lazerIds = await realmService.getBeatmapsetIds(
-          shouldDemoteOutdatedBeatmaps(options) ? { excludeOutdatedOrModified: true } : undefined
+          shouldDemoteOutdatedBeatmaps(options)
+            ? {
+                excludeOutdatedOrModified: true,
+                preferIdForUpstreamUpdated: options.preferIdForUpstreamUpdated ?? true
+              }
+            : undefined
         )
         if (is.dev) console.log('Found', lazerIds.length, 'lazer beatmapset IDs')
         beatmapsetIds.push(...lazerIds)
@@ -313,7 +328,8 @@ export const exportService = {
             beatmapMd5s: options.backupByCollection
               ? (stableCollectionBeatmapMd5s ?? [])
               : undefined,
-            mode: localIncludeMode
+            mode: localIncludeMode,
+            preferIdForUpstreamUpdated: options.preferIdForUpstreamUpdated ?? true
           })
           for (const id of stableScanBreakdown.outdatedBeatmapsetIds) {
             demotedBeatmapsetIds.add(id)
@@ -321,7 +337,8 @@ export const exportService = {
         }
         if (options.lazer) {
           lazerLocalBeatmapsets = await realmService.getLazerLocalBeatmapsets({
-            includeOnly: localIncludeMode
+            includeOnly: localIncludeMode,
+            preferIdForUpstreamUpdated: options.preferIdForUpstreamUpdated ?? true
           })
           for (const b of lazerLocalBeatmapsets) {
             if (b.isOutdatedOrModified && typeof b.onlineId === 'number') {
@@ -430,7 +447,12 @@ export const exportService = {
           stable: options.stable,
           outputDirectory: localOutputDirectory,
           beatmapMd5s: options.backupByCollection ? (stableCollectionBeatmapMd5s ?? []) : undefined,
-          ...(shouldDemoteOutdatedBeatmaps(options) ? { mode: localIncludeMode } : {}),
+          ...(shouldDemoteOutdatedBeatmaps(options)
+            ? {
+                mode: localIncludeMode,
+                preferIdForUpstreamUpdated: options.preferIdForUpstreamUpdated ?? true
+              }
+            : {}),
           onProgress: (p) => {
             exportedLocalCount++
             const percent =
@@ -462,7 +484,10 @@ export const exportService = {
             ? lazerLocalBeatmapsets
             : await realmService.getLazerLocalBeatmapsets(
                 shouldDemoteOutdatedBeatmaps(options)
-                  ? { includeOnly: localIncludeMode }
+                  ? {
+                      includeOnly: localIncludeMode,
+                      preferIdForUpstreamUpdated: options.preferIdForUpstreamUpdated ?? true
+                    }
                   : undefined
               )
         const lazerResult = localBeatmapExport.exportLazerLocalBeatmaps(

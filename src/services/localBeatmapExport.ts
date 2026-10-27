@@ -5,6 +5,11 @@ import { buildLocalOszDirectoryName, sanitizeBackupFileName } from './backupNami
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
+import {
+  classifyBeatmapset,
+  type OnlineBeatmapsetMetadata,
+  type LocalBeatmapDiffInfo
+} from './onlineBeatmapService'
 
 export interface LocalBeatmapProgressEvent {
   current: number
@@ -20,6 +25,8 @@ export interface LocalBeatmapExportOptions {
   beatmapMd5s?: string[]
   mode?: StableLocalIncludeMode
   knownMd5sBySetId?: ReadonlyMap<number, ReadonlySet<string>>
+  onlineMetaBySetId?: ReadonlyMap<number, OnlineBeatmapsetMetadata | null>
+  preferIdForUpstreamUpdated?: boolean
   onProgress?: (progress: LocalBeatmapProgressEvent) => void
 }
 
@@ -310,11 +317,12 @@ const buildLazerOszName = (beatmapset: LazerLocalBeatmapset): string => {
 
 export const parseOsuFileMetadataIds = (
   osuFilePath: string
-): { beatmapId: number | null; beatmapsetId: number | null } => {
+): { beatmapId: number | null; beatmapsetId: number | null; version?: string } => {
   const raw = fs.readFileSync(osuFilePath)
   const headerText = raw.subarray(0, 8192).toString('utf-8')
   let beatmapId: number | null = null
   let beatmapsetId: number | null = null
+  let version: string | undefined
 
   for (const line of headerText.split(/\r?\n/)) {
     const trimmed = line.trim()
@@ -334,18 +342,43 @@ export const parseOsuFileMetadataIds = (
     if (setMatch) {
       const parsed = parseInt(setMatch[1], 10)
       if (!Number.isNaN(parsed)) beatmapsetId = parsed
+      continue
+    }
+    const vMatch = trimmed.match(/^Version\s*:\s*(.+)$/i)
+    if (vMatch) {
+      version = vMatch[1].trim()
     }
   }
 
-  return { beatmapId, beatmapsetId }
+  return { beatmapId, beatmapsetId, version }
 }
 
 export const isStableFolderOutdatedOrModified = (
   folderId: number,
   osuFilePaths: string[],
-  knownMd5sBySetId?: ReadonlyMap<number, ReadonlySet<string>> | null
+  knownMd5sBySetId?: ReadonlyMap<number, ReadonlySet<string>>,
+  onlineMetaBySetId?: ReadonlyMap<number, OnlineBeatmapsetMetadata | null>,
+  preferIdForUpstreamUpdated?: boolean | null
 ): boolean => {
   if (osuFilePaths.length === 0) return false
+
+  if (onlineMetaBySetId && onlineMetaBySetId.has(folderId)) {
+    const onlineMeta = onlineMetaBySetId.get(folderId) ?? null
+    const localDiffs: LocalBeatmapDiffInfo[] = osuFilePaths.map((fp) => {
+      const meta = parseOsuFileMetadataIds(fp)
+      return {
+        beatmapId: meta.beatmapId,
+        diffName: meta.version || path.basename(fp, '.osu'),
+        md5: fileMd5(fp)
+      }
+    })
+    const classification = classifyBeatmapset({
+      localDiffs,
+      onlineMeta,
+      preferIdForUpstreamUpdated: preferIdForUpstreamUpdated ?? true
+    })
+    return classification.category === 'export_osz'
+  }
 
   for (const osuFilePath of osuFilePaths) {
     const { beatmapId, beatmapsetId } = parseOsuFileMetadataIds(osuFilePath)
@@ -381,7 +414,9 @@ const getStableLocalBeatmapFolders = (
   songsPath: string,
   beatmapMd5s: Set<string> | null = null,
   mode: StableLocalIncludeMode = 'local',
-  knownMd5sBySetId?: ReadonlyMap<number, ReadonlySet<string>> | null
+  knownMd5sBySetId?: ReadonlyMap<number, ReadonlySet<string>>,
+  onlineMetaBySetId?: ReadonlyMap<number, OnlineBeatmapsetMetadata | null>,
+  preferIdForUpstreamUpdated?: boolean | null
 ): {
   folders: StableLocalBeatmapFolder[]
   localCount: number
@@ -417,7 +452,15 @@ const getStableLocalBeatmapFolders = (
         continue
       }
 
-      if (!isStableFolderOutdatedOrModified(folderId, osuFilePaths, knownMd5sBySetId)) {
+      if (
+        !isStableFolderOutdatedOrModified(
+          folderId,
+          osuFilePaths,
+          knownMd5sBySetId,
+          onlineMetaBySetId,
+          preferIdForUpstreamUpdated ?? true
+        )
+      ) {
         skipped.withBeatmapsetId += 1
         continue
       }
@@ -548,7 +591,9 @@ export const localBeatmapExport = {
   scanStableBeatmapFolders(options?: {
     beatmapMd5s?: string[]
     mode?: StableLocalIncludeMode
-    knownMd5sBySetId?: ReadonlyMap<number, ReadonlySet<string>> | null
+    knownMd5sBySetId?: ReadonlyMap<number, ReadonlySet<string>>
+    onlineMetaBySetId?: ReadonlyMap<number, OnlineBeatmapsetMetadata | null>
+    preferIdForUpstreamUpdated?: boolean | null
   }): StableFolderBreakdownScanResult {
     const osuStablePath = getOsuStablePath()
     if (!osuStablePath) {
@@ -565,7 +610,9 @@ export const localBeatmapExport = {
         songsPath,
         normalizeMd5Filter(options?.beatmapMd5s),
         options?.mode ?? 'local',
-        options?.knownMd5sBySetId
+        options?.knownMd5sBySetId,
+        options?.onlineMetaBySetId,
+        options?.preferIdForUpstreamUpdated
       )
 
     return {
@@ -614,7 +661,9 @@ export const localBeatmapExport = {
       songsPath,
       normalizeMd5Filter(options.beatmapMd5s),
       mode,
-      options.knownMd5sBySetId
+      options.knownMd5sBySetId,
+      options.onlineMetaBySetId,
+      options.preferIdForUpstreamUpdated
     )
     const total = folders.length
     for (let i = 0; i < folders.length; i++) {

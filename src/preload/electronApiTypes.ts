@@ -74,6 +74,7 @@ export interface ExportDataOptions {
   lazer: boolean
   backupOnlineIds?: boolean
   backupLocalBeatmaps?: boolean
+  preferIdForUpstreamUpdated?: boolean
   exportOutdatedAsOsz?: boolean
   backupByCollection?: boolean
   collectionMergeMode?: CollectionMergeMode

@@ -37,6 +37,7 @@ type BackupToggleState = {
   lazerBackup: boolean
   backupOnlineIds: boolean
   backupLocalBeatmaps: boolean
+
   backupByCollection: boolean
   mergeCollectionNames: boolean
 }
@@ -59,6 +60,7 @@ export interface UseBackupWorkflowReturn {
   lazerBackup: Ref<boolean>
   backupOnlineIds: Ref<boolean>
   backupLocalBeatmaps: Ref<boolean>
+
   backupByCollection: Ref<boolean>
   mergeCollectionNames: Ref<boolean>
   isExporting: Ref<boolean>
@@ -209,6 +211,7 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
       lazerBackup: lazerBackup.value,
       backupOnlineIds: backupOnlineIds.value,
       backupLocalBeatmaps: backupLocalBeatmaps.value,
+
       backupByCollection: backupByCollection.value,
       mergeCollectionNames: mergeCollectionNames.value
     }
@@ -225,6 +228,7 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
       backupOnlineIds.value =
         typeof parsed.backupOnlineIds === 'boolean' ? parsed.backupOnlineIds : true
       backupLocalBeatmaps.value = Boolean(parsed.backupLocalBeatmaps)
+
       backupByCollection.value = Boolean(parsed.backupByCollection)
       mergeCollectionNames.value =
         typeof parsed.mergeCollectionNames === 'boolean' ? parsed.mergeCollectionNames : true
@@ -399,6 +403,7 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
         lazer: lazerBackup.value,
         backupOnlineIds: backupOnlineIds.value,
         backupLocalBeatmaps: backupLocalBeatmaps.value,
+
         backupByCollection: backupByCollection.value,
         collectionMergeMode: mergeMode.value,
         selectedCollections: [...selectedCollectionKeys.value]
@@ -500,6 +505,7 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
       lazerBackup.value,
       backupOnlineIds.value,
       backupLocalBeatmaps.value,
+
       backupByCollection.value,
       mergeCollectionNames.value
     ],
@@ -514,6 +520,7 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
       lazerBackup.value,
       backupOnlineIds.value,
       backupLocalBeatmaps.value,
+
       backupByCollection.value,
       mergeCollectionNames.value,
       selectedCollectionKeys.value.length
@@ -553,6 +560,7 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
         lazer: lazerBackup.value,
         backupOnlineIds: backupOnlineIds.value,
         backupLocalBeatmaps: backupLocalBeatmaps.value,
+
         backupByCollection: backupByCollection.value,
         collectionMergeMode: mergeMode.value,
         selectedCollections: [...selectedCollectionKeys.value]
@@ -643,6 +651,7 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
     lazerBackup,
     backupOnlineIds,
     backupLocalBeatmaps,
+
     backupByCollection,
     mergeCollectionNames,
     isExporting,

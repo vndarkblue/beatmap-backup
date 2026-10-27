@@ -95,7 +95,7 @@
       "title": "Nội dung sao lưu",
       "onlineIds": "Beatmapset ID",
       "localBeatmaps": "Beatmap ngoại tuyến",
-      "localBeatmapsTooltip": "Xuất các beatmap chưa submit, diff luyện tập tự tạo, osu-trainer và beatmap lỗi thời thành file .osz.",
+      "localBeatmapsTooltip": "Xuất các beatmap chưa submit, diff luyện tập tự tạo, osu-trainer và beatmap chỉnh sửa cá nhân thành file .osz.",
 
       "localBeatmapsPending": "· Beatmap ngoại tuyến (bao gồm diff tự tạo và bản lỗi thời) sẽ được xuất thành file .osz. Không hỗ trợ Bộ sưu tập.",
 

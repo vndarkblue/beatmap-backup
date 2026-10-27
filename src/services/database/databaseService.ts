@@ -8,6 +8,7 @@ import type {
   CollectionResolveStatus,
   NormalizedBeatmapRecord,
   NormalizedBeatmapsetRecord,
+  OnlineBeatmapsetCacheRecord,
   SyncSource
 } from './types'
 import {
@@ -26,6 +27,15 @@ type CollectionMapCacheRow = {
   resolve_status: string
   source_hint: string | null
   last_checked_at: number
+}
+type OnlineBeatmapsetCacheRow = {
+  beatmapset_id: number
+  status: number
+  last_updated: string
+  diff_hashes_json: string
+  diff_names_json: string
+  cached_at: number
+  expires_at: number
 }
 
 export class DatabaseService {
@@ -104,6 +114,13 @@ export class DatabaseService {
   private readonly countBeatmapsetsStmt: Database.Statement<[], { count: number }>
   private readonly countBeatmapsStmt: Database.Statement<[], { count: number }>
   private readonly countBeatmapsBySourceStmt: Database.Statement<[string], { count: number }>
+  private readonly upsertOnlineBeatmapsetCacheStmt: Database.Statement<
+    [number, number, string, string, string, number, number]
+  >
+  private readonly selectOnlineBeatmapsetCacheStmt: Database.Statement<
+    [number],
+    OnlineBeatmapsetCacheRow | undefined
+  >
 
   private constructor(customDbPath?: string) {
     let dbPath: string
@@ -239,6 +256,23 @@ export class DatabaseService {
     `)
     this.countBeatmapsetsStmt = this.db.prepare('SELECT COUNT(*) as count FROM beatmapsets')
     this.countBeatmapsStmt = this.db.prepare('SELECT COUNT(*) as count FROM beatmaps')
+    this.upsertOnlineBeatmapsetCacheStmt = this.db.prepare(`
+      INSERT INTO online_beatmapset_cache (
+        beatmapset_id, status, last_updated, diff_hashes_json, diff_names_json, cached_at, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(beatmapset_id) DO UPDATE SET
+        status = excluded.status,
+        last_updated = excluded.last_updated,
+        diff_hashes_json = excluded.diff_hashes_json,
+        diff_names_json = excluded.diff_names_json,
+        cached_at = excluded.cached_at,
+        expires_at = excluded.expires_at
+    `)
+    this.selectOnlineBeatmapsetCacheStmt = this.db.prepare(`
+      SELECT beatmapset_id, status, last_updated, diff_hashes_json, diff_names_json, cached_at, expires_at
+      FROM online_beatmapset_cache
+      WHERE beatmapset_id = ?
+    `)
     this.countBeatmapsBySourceStmt = this.db.prepare(
       "SELECT COUNT(*) as count FROM beatmaps WHERE source_origin = ? OR source_origin = 'both'"
     )
@@ -619,6 +653,50 @@ export class DatabaseService {
       failed: row.failed ?? 0,
       missingLocal: row.missingLocal ?? 0
     }
+  }
+
+  getOnlineBeatmapsetCache(beatmapsetId: number): OnlineBeatmapsetCacheRecord | null {
+    const row = this.selectOnlineBeatmapsetCacheStmt.get(beatmapsetId)
+    if (!row) return null
+    return {
+      beatmapsetId: row.beatmapset_id,
+      status: row.status,
+      lastUpdated: row.last_updated,
+      diffHashesJson: row.diff_hashes_json,
+      diffNamesJson: row.diff_names_json,
+      cachedAt: row.cached_at,
+      expiresAt: row.expires_at
+    }
+  }
+
+  upsertOnlineBeatmapsetCache(record: OnlineBeatmapsetCacheRecord): void {
+    this.upsertOnlineBeatmapsetCacheStmt.run(
+      record.beatmapsetId,
+      record.status,
+      record.lastUpdated,
+      record.diffHashesJson,
+      record.diffNamesJson,
+      record.cachedAt,
+      record.expiresAt
+    )
+  }
+
+  upsertOnlineBeatmapsetCacheBatch(records: OnlineBeatmapsetCacheRecord[]): void {
+    if (records.length === 0) return
+    const tx = this.db.transaction((rows: OnlineBeatmapsetCacheRecord[]) => {
+      for (const record of rows) {
+        this.upsertOnlineBeatmapsetCacheStmt.run(
+          record.beatmapsetId,
+          record.status,
+          record.lastUpdated,
+          record.diffHashesJson,
+          record.diffNamesJson,
+          record.cachedAt,
+          record.expiresAt
+        )
+      }
+    })
+    tx(records)
   }
 
   getBeatmapsetTitle(beatmapsetId: number): string | null {

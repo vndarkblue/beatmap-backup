@@ -77,6 +77,7 @@ const {
   lazerBackup,
   backupOnlineIds,
   backupLocalBeatmaps,
+
   backupByCollection,
   mergeCollectionNames,
   isExporting,

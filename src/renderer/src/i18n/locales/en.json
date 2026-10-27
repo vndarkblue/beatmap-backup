@@ -95,7 +95,7 @@
       "title": "Backup content",
       "onlineIds": "Online beatmapset IDs",
       "localBeatmaps": "Offline beatmaps",
-      "localBeatmapsTooltip": "Exports unsubmitted maps, local practice diffs, osu-trainer edits, and outdated beatmaps as .osz files.",
+      "localBeatmapsTooltip": "Exports unsubmitted maps, local practice diffs, osu-trainer edits, and user-modified beatmaps as .osz files.",
 
       "localBeatmapsPending": "· Offline beatmapsets (including custom diffs and outdated versions) will be exported as .osz files. Collections are not supported.",
 

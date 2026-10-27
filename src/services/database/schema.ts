@@ -1,4 +1,4 @@
-export const CURRENT_SCHEMA_VERSION = 3
+export const CURRENT_SCHEMA_VERSION = 4
 
 export const CREATE_TABLES_SQL = `
 CREATE TABLE IF NOT EXISTS beatmapsets (
@@ -66,6 +66,16 @@ CREATE TABLE IF NOT EXISTS collection_map_cache (
   source_hint TEXT NULL,
   last_checked_at INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS online_beatmapset_cache (
+  beatmapset_id INTEGER PRIMARY KEY,
+  status INTEGER NOT NULL,
+  last_updated TEXT NOT NULL,
+  diff_hashes_json TEXT NOT NULL,
+  diff_names_json TEXT NOT NULL,
+  cached_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
 `
 
 export const CREATE_INDEXES_SQL = `
@@ -83,4 +93,5 @@ CREATE INDEX IF NOT EXISTS idx_beatmapsets_title ON beatmapsets(title);
 CREATE INDEX IF NOT EXISTS idx_collection_map_cache_missing ON collection_map_cache(missing);
 CREATE INDEX IF NOT EXISTS idx_collection_map_cache_status ON collection_map_cache(resolve_status);
 CREATE INDEX IF NOT EXISTS idx_collection_map_cache_checked ON collection_map_cache(last_checked_at);
+CREATE INDEX IF NOT EXISTS idx_online_beatmapset_cache_expires ON online_beatmapset_cache(expires_at);
 `

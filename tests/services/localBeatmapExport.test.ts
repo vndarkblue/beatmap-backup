@@ -102,4 +102,115 @@ describe('localBeatmapExport', () => {
     expect(scanMatch.count).toBe(1)
     expect(scanMatch.skipped.withoutMatchingCollectionMd5).toBe(0)
   })
+
+  it('detects and exports outdated or locally modified beatmap folders with ID prefixes', async () => {
+    const cleanOnlineFolder = path.join(songsPath, '100 Artist - CleanOnline')
+    const modifiedPracticeFolder = path.join(songsPath, '200 Artist - HasPracticeDiff')
+    const mismatchedSetIdFolder = path.join(songsPath, '1985 Bowling For Soup')
+    const pureLocalFolder = path.join(songsPath, 'Artist - PureLocal')
+    const outputDirectory = path.join(tempRoot, 'backup-outdated-osz')
+
+    fs.mkdirSync(cleanOnlineFolder)
+    fs.writeFileSync(
+      path.join(cleanOnlineFolder, 'normal.osu'),
+      'osu file format v14\r\n[Metadata]\r\nBeatmapID:1001\r\nBeatmapSetID:100\r\n'
+    )
+
+    fs.mkdirSync(modifiedPracticeFolder)
+    fs.writeFileSync(
+      path.join(modifiedPracticeFolder, 'insane.osu'),
+      'osu file format v14\r\n[Metadata]\r\nBeatmapID:2001\r\nBeatmapSetID:200\r\n'
+    )
+    fs.writeFileSync(
+      path.join(modifiedPracticeFolder, 'practice_1.2x.osu'),
+      'osu file format v14\r\n[Metadata]\r\nBeatmapID:0\r\nBeatmapSetID:200\r\n'
+    )
+
+    fs.mkdirSync(mismatchedSetIdFolder)
+    fs.writeFileSync(
+      path.join(mismatchedSetIdFolder, 'unsubmitted.osu'),
+      'osu file format v14\r\n[Metadata]\r\nBeatmapID:-1\r\nBeatmapSetID:-1\r\n'
+    )
+
+    fs.mkdirSync(pureLocalFolder)
+    fs.writeFileSync(path.join(pureLocalFolder, 'local.osu'), 'osu file format v14\r\n')
+
+    const { localBeatmapExport } = await import('../../src/services/localBeatmapExport')
+
+    // 1. Outdated-only mode
+    const outdatedScan = localBeatmapExport.scanStableBeatmapFolders({ mode: 'outdated' })
+    expect(outdatedScan).toEqual({
+      count: 2,
+      localCount: 0,
+      outdatedCount: 2,
+      outdatedBeatmapsetIds: [200, 1985],
+      skipped: {
+        withBeatmapsetId: 1,
+        withoutOsuFile: 0,
+        withoutMatchingCollectionMd5: 0
+      }
+    })
+
+    // 2. Both mode (pure local + outdated/modified)
+    const bothScan = localBeatmapExport.scanStableBeatmapFolders({ mode: 'both' })
+    expect(bothScan).toEqual({
+      count: 3,
+      localCount: 1,
+      outdatedCount: 2,
+      outdatedBeatmapsetIds: [200, 1985],
+      skipped: {
+        withBeatmapsetId: 1,
+        withoutOsuFile: 0,
+        withoutMatchingCollectionMd5: 0
+      }
+    })
+
+    const exportResult = localBeatmapExport.exportStableLocalBeatmaps({
+      stable: true,
+      outputDirectory,
+      mode: 'both'
+    })
+    expect(exportResult.success).toBe(true)
+    expect(exportResult.count).toBe(3)
+    expect(exportResult.outdatedCount).toBe(2)
+    expect(fs.existsSync(path.join(outputDirectory, '200 Artist - HasPracticeDiff.osz'))).toBe(true)
+    expect(fs.existsSync(path.join(outputDirectory, '1985 Bowling For Soup.osz'))).toBe(true)
+    expect(fs.existsSync(path.join(outputDirectory, 'Artist - PureLocal.osz'))).toBe(true)
+    expect(fs.existsSync(path.join(outputDirectory, '100 Artist - CleanOnline.osz'))).toBe(false)
+  })
+
+  it('preserves onlineId prefix when exporting outdated Lazer beatmapsets to .osz', async () => {
+    const lazerRoot = path.join(tempRoot, 'lazer')
+    const hash = 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890'
+    const hashedFileDir = path.join(lazerRoot, 'files', 'a', 'ab')
+    fs.mkdirSync(hashedFileDir, { recursive: true })
+    fs.writeFileSync(path.join(hashedFileDir, hash), 'osu file format v14')
+
+    const outputDirectory = path.join(tempRoot, 'lazer-out')
+    const { localBeatmapExport } = await import('../../src/services/localBeatmapExport')
+
+    const result = localBeatmapExport.exportLazerLocalBeatmaps(
+      [
+        {
+          id: '11223344-5566-7788-99aa-bbccddeeff00',
+          onlineId: 555666,
+          isOutdatedOrModified: true,
+          artist: 'Camellia',
+          title: 'Exit This Earths Atomosphere',
+          files: [{ filename: 'map.osu', hash }]
+        }
+      ],
+      lazerRoot,
+      outputDirectory
+    )
+
+    expect(result.success).toBe(true)
+    expect(result.count).toBe(1)
+    expect(result.outdatedCount).toBe(1)
+    expect(
+      fs.existsSync(
+        path.join(outputDirectory, '555666 Camellia - Exit This Earths Atomosphere.osz')
+      )
+    ).toBe(true)
+  })
 })

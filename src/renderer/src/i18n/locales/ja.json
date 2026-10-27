@@ -95,7 +95,10 @@
       "title": "バックアップ対象",
       "onlineIds": "譜面ID",
       "localBeatmaps": "オフライン譜面",
-      "localBeatmapsPending": "オフライン譜面が.oszファイルとしてエクスポートされます。コレクションは対応しません",
+      "localBeatmapsTooltip": "未提出譜面、練習用カスタム難易度、osu-trainer編集、古いバージョンの譜面を.oszファイルとしてエクスポートします。",
+
+      "localBeatmapsPending": "· オフライン譜面（カスタム難易度や古いバージョンを含む）は.oszファイルとしてエクスポートされます。コレクションは未対応です。",
+
       "onlineIdsPending": "譜面IDでダウンロードページから譜面がダウンロードできます"
     },
     "success": "{count} 譜面がバックアップ済み",
@@ -107,6 +110,7 @@
     "estimatePrefix": "推定出力: {details}",
     "onlineEstimate": "{count} 譜面セットID (~{size})",
     "localEstimate": "{count}オフライン譜面",
+    "outdatedEstimate": "{count} 変更・古い譜面セット (.osz)",
     "localProgress": "オフライン譜面エクスポート中: {current}/{total} ({percent}%)",
     "estimateUnavailable": "現在の設定ではバックアップサイズが推定できません",
     "collection": {

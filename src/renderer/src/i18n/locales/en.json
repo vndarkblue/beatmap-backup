@@ -94,8 +94,11 @@
     "content": {
       "title": "Backup content",
       "onlineIds": "Online beatmapset IDs",
-      "localBeatmaps": "Offline beatmaps (has no online ID)",
-      "localBeatmapsPending": "· Offline beatmapsets will be exported as .osz files. Collections are not supported.",
+      "localBeatmaps": "Offline beatmaps",
+      "localBeatmapsTooltip": "Exports unsubmitted maps, local practice diffs, osu-trainer edits, and outdated beatmaps as .osz files.",
+
+      "localBeatmapsPending": "· Offline beatmapsets (including custom diffs and outdated versions) will be exported as .osz files. Collections are not supported.",
+
       "onlineIdsPending": "· Beatmapset IDs can be used to download beatmapsets on the Download page."
     },
     "success": "Successfully backed up {count} beatmaps",
@@ -107,6 +110,7 @@
     "estimatePrefix": "Estimated output: {details}",
     "onlineEstimate": "{count} beatmapset IDs (~{size})",
     "localEstimate": "{count} offline beatmapsets",
+    "outdatedEstimate": "{count} modified/outdated beatmapsets (.osz)",
     "localProgress": "Exporting offline beatmaps: {current}/{total} ({percent}%)",
     "estimateUnavailable": "Could not estimate backup size with current settings.",
     "collection": {

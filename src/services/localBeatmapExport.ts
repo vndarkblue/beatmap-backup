@@ -12,16 +12,21 @@ export interface LocalBeatmapProgressEvent {
   name: string
 }
 
+export type StableLocalIncludeMode = 'local' | 'outdated' | 'both'
+
 export interface LocalBeatmapExportOptions {
   stable: boolean
   outputDirectory?: string
   beatmapMd5s?: string[]
+  mode?: StableLocalIncludeMode
+  knownMd5sBySetId?: ReadonlyMap<number, ReadonlySet<string>>
   onProgress?: (progress: LocalBeatmapProgressEvent) => void
 }
 
 export interface LazerLocalBeatmapExportResult {
   success: boolean
   count: number
+  outdatedCount?: number
   outputPath: string
   skipped: {
     noExportableFiles: number
@@ -33,6 +38,7 @@ export interface LazerLocalBeatmapExportResult {
 export interface LocalBeatmapExportResult {
   success: boolean
   count: number
+  outdatedCount?: number
   outputPath: string
   skipped: {
     withBeatmapsetId: number
@@ -42,9 +48,19 @@ export interface LocalBeatmapExportResult {
   error?: string
 }
 
+export interface StableFolderBreakdownScanResult {
+  count: number
+  localCount: number
+  outdatedCount: number
+  outdatedBeatmapsetIds: number[]
+  skipped: LocalBeatmapExportResult['skipped']
+}
+
 interface StableLocalBeatmapFolder {
   name: string
   path: string
+  isOutdatedOrModified?: boolean
+  beatmapsetId?: number
 }
 
 interface ZipEntrySource {
@@ -68,7 +84,12 @@ for (let i = 0; i < 256; i++) {
 
 const getDefaultOutputDirectoryName = (): string => buildLocalOszDirectoryName()
 
-const hasBeatmapsetIdPrefix = (folderName: string): boolean => /^\d+($|\s)/.test(folderName)
+const extractBeatmapsetIdPrefix = (folderName: string): number | null => {
+  const match = folderName.match(/^(\d+)(?:$|\s)/)
+  if (!match) return null
+  const parsed = parseInt(match[1], 10)
+  return Number.isNaN(parsed) ? null : parsed
+}
 
 const getOsuFilePaths = (folderPath: string): string[] => {
   const entries = fs.readdirSync(folderPath, { withFileTypes: true })
@@ -278,28 +299,146 @@ const collectLazerEntries = (
 }
 
 const buildLazerOszName = (beatmapset: LazerLocalBeatmapset): string => {
+  const namePart = sanitizeFileName(`${beatmapset.artist} - ${beatmapset.title}`)
+  if (typeof beatmapset.onlineId === 'number' && beatmapset.onlineId > 0) {
+    return `${beatmapset.onlineId} ${namePart}`
+  }
   // Use first 8 hex chars of UUID (without dashes) as a short unique prefix
   const idPrefix = beatmapset.id.replace(/-/g, '').substring(0, 8)
-  const namePart = sanitizeFileName(`${beatmapset.artist} - ${beatmapset.title}`)
   return `${idPrefix} ${namePart}`
+}
+
+export const parseOsuFileMetadataIds = (
+  osuFilePath: string
+): { beatmapId: number | null; beatmapsetId: number | null } => {
+  const raw = fs.readFileSync(osuFilePath)
+  const headerText = raw.subarray(0, 8192).toString('utf-8')
+  let beatmapId: number | null = null
+  let beatmapsetId: number | null = null
+
+  for (const line of headerText.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (
+      /^\[(?:HitObjects|TimingPoints|Events)\]$/i.test(trimmed) &&
+      (beatmapId !== null || beatmapsetId !== null)
+    ) {
+      break
+    }
+    const bmMatch = trimmed.match(/^BeatmapID\s*:\s*(-?\d+)$/i)
+    if (bmMatch) {
+      const parsed = parseInt(bmMatch[1], 10)
+      if (!Number.isNaN(parsed)) beatmapId = parsed
+      continue
+    }
+    const setMatch = trimmed.match(/^BeatmapSetID\s*:\s*(-?\d+)$/i)
+    if (setMatch) {
+      const parsed = parseInt(setMatch[1], 10)
+      if (!Number.isNaN(parsed)) beatmapsetId = parsed
+    }
+  }
+
+  return { beatmapId, beatmapsetId }
+}
+
+export const isStableFolderOutdatedOrModified = (
+  folderId: number,
+  osuFilePaths: string[],
+  knownMd5sBySetId?: ReadonlyMap<number, ReadonlySet<string>> | null
+): boolean => {
+  if (osuFilePaths.length === 0) return false
+
+  for (const osuFilePath of osuFilePaths) {
+    const { beatmapId, beatmapsetId } = parseOsuFileMetadataIds(osuFilePath)
+    // Unsubmitted / custom difficulty (e.g. osu-trainer rate change, practice diff)
+    if (beatmapId !== null && beatmapId <= 0) {
+      return true
+    }
+    // Unsubmitted beatmapset despite numeric folder prefix
+    if (beatmapsetId !== null && beatmapsetId <= 0) {
+      return true
+    }
+    // False-positive numeric folder name or mismatched beatmapset ID
+    if (beatmapsetId !== null && beatmapsetId > 0 && beatmapsetId !== folderId) {
+      return true
+    }
+  }
+
+  if (knownMd5sBySetId) {
+    const knownMd5s = knownMd5sBySetId.get(folderId)
+    if (knownMd5s && knownMd5s.size > 0) {
+      for (const osuFilePath of osuFilePaths) {
+        if (!knownMd5s.has(fileMd5(osuFilePath))) {
+          return true
+        }
+      }
+    }
+  }
+
+  return false
 }
 
 const getStableLocalBeatmapFolders = (
   songsPath: string,
-  beatmapMd5s: Set<string> | null = null
-): { folders: StableLocalBeatmapFolder[]; skipped: LocalBeatmapExportResult['skipped'] } => {
+  beatmapMd5s: Set<string> | null = null,
+  mode: StableLocalIncludeMode = 'local',
+  knownMd5sBySetId?: ReadonlyMap<number, ReadonlySet<string>> | null
+): {
+  folders: StableLocalBeatmapFolder[]
+  localCount: number
+  outdatedCount: number
+  outdatedBeatmapsetIds: number[]
+  skipped: LocalBeatmapExportResult['skipped']
+} => {
   const skipped = {
     withBeatmapsetId: 0,
     withoutOsuFile: 0,
     withoutMatchingCollectionMd5: 0
   }
   const folders: StableLocalBeatmapFolder[] = []
+  const outdatedBeatmapsetIds: number[] = []
+  let localCount = 0
+  let outdatedCount = 0
   const entries = fs.readdirSync(songsPath, { withFileTypes: true })
 
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
-    if (hasBeatmapsetIdPrefix(entry.name)) {
-      skipped.withBeatmapsetId += 1
+    const folderId = extractBeatmapsetIdPrefix(entry.name)
+
+    if (folderId !== null) {
+      if (mode === 'local') {
+        skipped.withBeatmapsetId += 1
+        continue
+      }
+
+      const folderPath = path.join(songsPath, entry.name)
+      const osuFilePaths = getOsuFilePaths(folderPath)
+      if (osuFilePaths.length === 0) {
+        skipped.withoutOsuFile += 1
+        continue
+      }
+
+      if (!isStableFolderOutdatedOrModified(folderId, osuFilePaths, knownMd5sBySetId)) {
+        skipped.withBeatmapsetId += 1
+        continue
+      }
+
+      if (!hasMatchingOsuFile(osuFilePaths, beatmapMd5s)) {
+        skipped.withoutMatchingCollectionMd5 += 1
+        continue
+      }
+
+      outdatedCount += 1
+      outdatedBeatmapsetIds.push(folderId)
+      folders.push({
+        name: entry.name,
+        path: folderPath,
+        isOutdatedOrModified: true,
+        beatmapsetId: folderId
+      })
+      continue
+    }
+
+    if (mode === 'outdated') {
       continue
     }
 
@@ -314,14 +453,19 @@ const getStableLocalBeatmapFolders = (
       continue
     }
 
+    localCount += 1
     folders.push({
       name: entry.name,
-      path: folderPath
+      path: folderPath,
+      isOutdatedOrModified: false
     })
   }
 
   return {
     folders: folders.sort((a, b) => a.name.localeCompare(b.name)),
+    localCount,
+    outdatedCount,
+    outdatedBeatmapsetIds: Array.from(new Set(outdatedBeatmapsetIds)).sort((a, b) => a - b),
     skipped
   }
 }
@@ -342,6 +486,7 @@ export const localBeatmapExport = {
     }
 
     let count = 0
+    let outdatedCount = 0
     let noExportableFiles = 0
     let totalMissingFiles = 0
 
@@ -361,12 +506,16 @@ export const localBeatmapExport = {
       const oszPath = path.join(outputDirectory, `${name}.osz`)
       writeOszFromEntries(entries, oszPath)
       count++
+      if (beatmapset.isOutdatedOrModified) {
+        outdatedCount++
+      }
       onProgress?.({ current: i + 1, total, name })
     }
 
     return {
       success: true,
       count,
+      ...(outdatedCount > 0 ? { outdatedCount } : {}),
       outputPath: outputDirectory,
       skipped: { noExportableFiles, totalMissingFiles }
     }
@@ -392,6 +541,38 @@ export const localBeatmapExport = {
     )
     return {
       count: folders.length,
+      skipped
+    }
+  },
+
+  scanStableBeatmapFolders(options?: {
+    beatmapMd5s?: string[]
+    mode?: StableLocalIncludeMode
+    knownMd5sBySetId?: ReadonlyMap<number, ReadonlySet<string>> | null
+  }): StableFolderBreakdownScanResult {
+    const osuStablePath = getOsuStablePath()
+    if (!osuStablePath) {
+      throw new Error('Osu stable path not set')
+    }
+
+    const songsPath = getStableSongsPath(osuStablePath)
+    if (!fs.existsSync(songsPath)) {
+      throw new Error('Songs directory not found')
+    }
+
+    const { folders, localCount, outdatedCount, outdatedBeatmapsetIds, skipped } =
+      getStableLocalBeatmapFolders(
+        songsPath,
+        normalizeMd5Filter(options?.beatmapMd5s),
+        options?.mode ?? 'local',
+        options?.knownMd5sBySetId
+      )
+
+    return {
+      count: folders.length,
+      localCount,
+      outdatedCount,
+      outdatedBeatmapsetIds,
       skipped
     }
   },
@@ -428,9 +609,12 @@ export const localBeatmapExport = {
       fs.mkdirSync(outputPath, { recursive: true })
     }
 
-    const { folders, skipped } = getStableLocalBeatmapFolders(
+    const mode = options.mode ?? 'local'
+    const { folders, outdatedCount, skipped } = getStableLocalBeatmapFolders(
       songsPath,
-      normalizeMd5Filter(options.beatmapMd5s)
+      normalizeMd5Filter(options.beatmapMd5s),
+      mode,
+      options.knownMd5sBySetId
     )
     const total = folders.length
     for (let i = 0; i < folders.length; i++) {
@@ -443,6 +627,7 @@ export const localBeatmapExport = {
     return {
       success: true,
       count: folders.length,
+      ...(mode !== 'local' ? { outdatedCount } : {}),
       outputPath,
       skipped
     }

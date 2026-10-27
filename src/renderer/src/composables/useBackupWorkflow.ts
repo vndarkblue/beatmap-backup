@@ -106,6 +106,7 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
   const lazerBackup = ref(false)
   const backupOnlineIds = ref(true)
   const backupLocalBeatmaps = ref(false)
+
   const backupByCollection = ref(false)
   const mergeCollectionNames = ref(true)
   const isExporting = ref(false)
@@ -406,9 +407,11 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
         {
           backupOnlineIds: backupOnlineIds.value,
           backupLocalBeatmaps: backupLocalBeatmaps.value,
+
           onlineCount: payload.count,
           estimatedBytes: payload.estimatedBytes,
-          localCount: payload.localCount
+          localCount: payload.localCount,
+          outdatedCount: payload.outdatedCount
         },
         t
       )

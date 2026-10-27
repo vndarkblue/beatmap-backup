@@ -94,8 +94,11 @@
     "content": {
       "title": "Nội dung sao lưu",
       "onlineIds": "Beatmapset ID",
-      "localBeatmaps": "Beatmap ngoại tuyến (không có id online)",
-      "localBeatmapsPending": "· Beatmap ngoại tuyến sẽ được xuất thành file .osz. Không hỗ trợ Bộ sưu tập.",
+      "localBeatmaps": "Beatmap ngoại tuyến",
+      "localBeatmapsTooltip": "Xuất các beatmap chưa submit, diff luyện tập tự tạo, osu-trainer và beatmap lỗi thời thành file .osz.",
+
+      "localBeatmapsPending": "· Beatmap ngoại tuyến (bao gồm diff tự tạo và bản lỗi thời) sẽ được xuất thành file .osz. Không hỗ trợ Bộ sưu tập.",
+
       "onlineIdsPending": "· Beatmapset ID có thể được dùng để tải xuống các beatmap ở trang Tải xuống."
     },
     "success": "Đã sao lưu thành công {count} beatmap",
@@ -107,6 +110,7 @@
     "estimatePrefix": "Ước tính: {details}",
     "onlineEstimate": "{count} beatmapset ID (~{size})",
     "localEstimate": "{count} beatmapset ngoại tuyến",
+    "outdatedEstimate": "{count} beatmapset chỉnh sửa/lỗi thời (.osz)",
     "localProgress": "Đang xuất beatmap ngoại tuyến: {current}/{total} ({percent}%)",
     "estimateUnavailable": "Không thể ước tính kích thước backup với cấu hình hiện tại.",
     "collection": {

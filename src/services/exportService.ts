@@ -5,7 +5,11 @@ import { is } from '../utils/env'
 import path from 'path'
 import fs from 'fs'
 import { collectionService } from './collection/collectionService'
-import { localBeatmapExport } from './localBeatmapExport'
+import {
+  localBeatmapExport,
+  type StableFolderBreakdownScanResult,
+  type StableLocalIncludeMode
+} from './localBeatmapExport'
 import { atomicWriteFile } from '../utils/fileUtils'
 import {
   buildBackupFileName,
@@ -21,6 +25,7 @@ export interface ExportOptions {
   lazer: boolean
   backupOnlineIds?: boolean
   backupLocalBeatmaps?: boolean
+  exportOutdatedAsOsz?: boolean
   backupByCollection?: boolean
   collectionMergeMode?: CollectionMergeMode
   selectedCollections?: string[]
@@ -38,6 +43,7 @@ export interface ExportResult {
   }
   local?: {
     count: number
+    outdatedCount?: number
     outputPath: string
     skipped: {
       withBeatmapsetId: number
@@ -47,6 +53,7 @@ export interface ExportResult {
   }
   localLazer?: {
     count: number
+    outdatedCount?: number
     outputPath: string
     skipped: {
       noExportableFiles: number
@@ -60,6 +67,7 @@ export interface ExportEstimateResult {
   count: number
   estimatedBytes: number
   localCount?: number
+  outdatedCount?: number
 }
 
 interface StableFolderScanSummary {
@@ -86,6 +94,20 @@ const buildBackupContent = (ids: number[], options: ExportOptions): string => {
 }
 
 const wantsOnlineBackup = (options: ExportOptions): boolean => options.backupOnlineIds !== false
+
+const wantsLocalOszBackup = (options: ExportOptions): boolean =>
+  Boolean(options.backupLocalBeatmaps || options.exportOutdatedAsOsz)
+
+const shouldDemoteOutdatedBeatmaps = (options: ExportOptions): boolean =>
+  options.exportOutdatedAsOsz !== false &&
+  Boolean(options.backupLocalBeatmaps || options.exportOutdatedAsOsz)
+
+const resolveLocalIncludeMode = (options: ExportOptions): StableLocalIncludeMode => {
+  if (options.exportOutdatedAsOsz === false) return 'local'
+  if (options.backupLocalBeatmaps) return 'both'
+  if (options.exportOutdatedAsOsz) return 'outdated'
+  return 'local'
+}
 
 const scanStableBeatmapsetIds = (songsPath: string): number[] => {
   const summary: StableFolderScanSummary = {
@@ -121,6 +143,47 @@ export const exportService = {
 
   async estimateExportData(options: ExportOptions): Promise<ExportEstimateResult> {
     const beatmapsetIds: number[] = []
+    const demotedBeatmapsetIds = new Set<number>()
+    let stableLocal = 0
+    let stableOutdated = 0
+    let lazerLocal = 0
+    let lazerOutdated = 0
+
+    if (wantsLocalOszBackup(options)) {
+      const includeMode = resolveLocalIncludeMode(options)
+      if (options.stable) {
+        if (shouldDemoteOutdatedBeatmaps(options)) {
+          const breakdown = localBeatmapExport.scanStableBeatmapFolders({ mode: includeMode })
+          stableLocal = breakdown.localCount
+          stableOutdated = breakdown.outdatedCount
+          for (const id of breakdown.outdatedBeatmapsetIds) {
+            demotedBeatmapsetIds.add(id)
+          }
+        } else {
+          stableLocal = localBeatmapExport.scanStableLocalBeatmaps().count
+        }
+      }
+      if (options.lazer) {
+        if (shouldDemoteOutdatedBeatmaps(options)) {
+          const beatmapsets = await realmService.getLazerLocalBeatmapsets({
+            includeOnly: includeMode
+          })
+          for (const b of beatmapsets) {
+            if (b.isOutdatedOrModified) {
+              lazerOutdated += 1
+              if (typeof b.onlineId === 'number') {
+                demotedBeatmapsetIds.add(b.onlineId)
+              }
+            } else {
+              lazerLocal += 1
+            }
+          }
+        } else {
+          const beatmapsets = await realmService.getLazerLocalBeatmapsets()
+          lazerLocal = beatmapsets.length
+        }
+      }
+    }
 
     if (wantsOnlineBackup(options)) {
       if (options.backupByCollection) {
@@ -144,32 +207,28 @@ export const exportService = {
       }
 
       if (!options.backupByCollection && options.lazer) {
-        const lazerIds = await realmService.getBeatmapsetIds()
+        const lazerIds = await realmService.getBeatmapsetIds(
+          shouldDemoteOutdatedBeatmaps(options) ? { excludeOutdatedOrModified: true } : undefined
+        )
         beatmapsetIds.push(...lazerIds)
       }
     }
 
-    const uniqueIds = Array.from(new Set(beatmapsetIds)).sort((a, b) => a - b)
+    const uniqueIds = Array.from(new Set(beatmapsetIds))
+      .filter((id) => !demotedBeatmapsetIds.has(id))
+      .sort((a, b) => a - b)
     const estimatedBytes = Buffer.byteLength(buildBackupContent(uniqueIds, options), 'utf-8')
 
-    let localCount: number | undefined
-    if (options.backupLocalBeatmaps) {
-      let stableLocal = 0
-      let lazerLocal = 0
-      if (options.stable) {
-        stableLocal = localBeatmapExport.scanStableLocalBeatmaps().count
-      }
-      if (options.lazer) {
-        const beatmapsets = await realmService.getLazerLocalBeatmapsets()
-        lazerLocal = beatmapsets.length
-      }
-      localCount = stableLocal + lazerLocal
-    }
+    const localCount = options.backupLocalBeatmaps
+      ? stableLocal + stableOutdated + lazerLocal + lazerOutdated
+      : undefined
+    const outdatedCount = options.exportOutdatedAsOsz ? stableOutdated + lazerOutdated : undefined
 
     return {
       count: uniqueIds.length,
       estimatedBytes,
-      ...(localCount !== undefined && { localCount })
+      ...(localCount !== undefined && { localCount }),
+      ...(outdatedCount !== undefined && { outdatedCount })
     }
   },
 
@@ -181,9 +240,12 @@ export const exportService = {
     try {
       const { dialog } = await import('electron')
       const beatmapsetIds: number[] = []
+      const demotedBeatmapsetIds = new Set<number>()
       let collectionStats: ExportResult['stats'] | undefined
       let stableCollectionBeatmapMd5s: string[] | undefined
       const shouldWriteOnlineBackup = wantsOnlineBackup(options)
+      const shouldWriteLocalOsz = wantsLocalOszBackup(options)
+      const localIncludeMode = resolveLocalIncludeMode(options)
 
       let defaultPath = ''
 
@@ -226,13 +288,53 @@ export const exportService = {
 
       if (shouldWriteOnlineBackup && !options.backupByCollection && options.lazer) {
         if (is.dev) console.log('Processing lazer beatmaps...')
-        const lazerIds = await realmService.getBeatmapsetIds()
+        const lazerIds = await realmService.getBeatmapsetIds(
+          shouldDemoteOutdatedBeatmaps(options) ? { excludeOutdatedOrModified: true } : undefined
+        )
         if (is.dev) console.log('Found', lazerIds.length, 'lazer beatmapset IDs')
         beatmapsetIds.push(...lazerIds)
       }
 
-      // Remove duplicates and sort
-      const uniqueIds = Array.from(new Set(beatmapsetIds)).sort((a, b) => a - b)
+      let stableScanBreakdown: StableFolderBreakdownScanResult | undefined
+      let lazerLocalBeatmapsets: LazerLocalBeatmapset[] = []
+
+      if (shouldDemoteOutdatedBeatmaps(options)) {
+        if (options.stable) {
+          if (options.backupByCollection && !stableCollectionBeatmapMd5s) {
+            stableCollectionBeatmapMd5s =
+              await collectionService.resolveSelectedStableCollectionBeatmapMd5s({
+                stable: options.stable,
+                lazer: options.lazer,
+                mergeMode: options.collectionMergeMode ?? 'merge',
+                selectedKeys: options.selectedCollections ?? []
+              })
+          }
+          stableScanBreakdown = localBeatmapExport.scanStableBeatmapFolders({
+            beatmapMd5s: options.backupByCollection
+              ? (stableCollectionBeatmapMd5s ?? [])
+              : undefined,
+            mode: localIncludeMode
+          })
+          for (const id of stableScanBreakdown.outdatedBeatmapsetIds) {
+            demotedBeatmapsetIds.add(id)
+          }
+        }
+        if (options.lazer) {
+          lazerLocalBeatmapsets = await realmService.getLazerLocalBeatmapsets({
+            includeOnly: localIncludeMode
+          })
+          for (const b of lazerLocalBeatmapsets) {
+            if (b.isOutdatedOrModified && typeof b.onlineId === 'number') {
+              demotedBeatmapsetIds.add(b.onlineId)
+            }
+          }
+        }
+      }
+
+      // Remove duplicates, filter out demoted outdated/modified IDs, and sort
+      const uniqueIds = Array.from(new Set(beatmapsetIds))
+        .filter((id) => !demotedBeatmapsetIds.has(id))
+        .sort((a, b) => a - b)
       if (is.dev) console.log('Total unique beatmapset IDs:', uniqueIds.length)
 
       // Get save path from user
@@ -284,22 +386,25 @@ export const exportService = {
       // Stable and lazer local exports share the same output directory so all .osz
       // files land together, following the same backup-YYYYMMDD naming convention.
       const localOutputDirectory =
-        options.backupLocalBeatmaps && (options.stable || options.lazer)
+        shouldWriteLocalOsz && (options.stable || options.lazer)
           ? shouldWriteOnlineBackup
             ? path.join(path.dirname(filePath), getBackupBaseNameFromFilePath(filePath))
             : path.join(filePath, buildLocalOszDirectoryName())
           : ''
 
       let totalLocalCount = 0
-      let lazerLocalBeatmapsets: LazerLocalBeatmapset[] = []
       let exportedLocalCount = 0
 
-      if (options.backupLocalBeatmaps && (options.stable || options.lazer)) {
+      if (shouldWriteLocalOsz && (options.stable || options.lazer)) {
         if (options.stable) {
-          totalLocalCount += localBeatmapExport.scanStableLocalBeatmaps().count
+          totalLocalCount += stableScanBreakdown
+            ? stableScanBreakdown.count
+            : localBeatmapExport.scanStableLocalBeatmaps().count
         }
         if (options.lazer) {
-          lazerLocalBeatmapsets = await realmService.getLazerLocalBeatmapsets()
+          if (!shouldDemoteOutdatedBeatmaps(options)) {
+            lazerLocalBeatmapsets = await realmService.getLazerLocalBeatmapsets()
+          }
           totalLocalCount += lazerLocalBeatmapsets.length
         }
         if (totalLocalCount > 0) {
@@ -311,7 +416,7 @@ export const exportService = {
         }
       }
 
-      if (options.backupLocalBeatmaps && options.stable) {
+      if (shouldWriteLocalOsz && options.stable) {
         if (options.backupByCollection && !stableCollectionBeatmapMd5s) {
           stableCollectionBeatmapMd5s =
             await collectionService.resolveSelectedStableCollectionBeatmapMd5s({
@@ -325,6 +430,7 @@ export const exportService = {
           stable: options.stable,
           outputDirectory: localOutputDirectory,
           beatmapMd5s: options.backupByCollection ? (stableCollectionBeatmapMd5s ?? []) : undefined,
+          ...(shouldDemoteOutdatedBeatmaps(options) ? { mode: localIncludeMode } : {}),
           onProgress: (p) => {
             exportedLocalCount++
             const percent =
@@ -339,19 +445,26 @@ export const exportService = {
         })
         result.local = {
           count: localResult.count,
+          ...(localResult.outdatedCount !== undefined && {
+            outdatedCount: localResult.outdatedCount
+          }),
           outputPath: localResult.outputPath,
           skipped: localResult.skipped
         }
       }
 
-      if (options.backupLocalBeatmaps && options.lazer) {
+      if (shouldWriteLocalOsz && options.lazer) {
         const lazerPath = getOsuLazerPath()
         if (!lazerPath) throw new Error('Osu lazer path not set')
 
         const beatmapsets =
           lazerLocalBeatmapsets.length > 0
             ? lazerLocalBeatmapsets
-            : await realmService.getLazerLocalBeatmapsets()
+            : await realmService.getLazerLocalBeatmapsets(
+                shouldDemoteOutdatedBeatmaps(options)
+                  ? { includeOnly: localIncludeMode }
+                  : undefined
+              )
         const lazerResult = localBeatmapExport.exportLazerLocalBeatmaps(
           beatmapsets,
           lazerPath,
@@ -370,16 +483,15 @@ export const exportService = {
         )
         result.localLazer = {
           count: lazerResult.count,
+          ...(lazerResult.outdatedCount !== undefined && {
+            outdatedCount: lazerResult.outdatedCount
+          }),
           outputPath: lazerResult.outputPath,
           skipped: lazerResult.skipped
         }
       }
 
-      if (
-        options.backupLocalBeatmaps &&
-        (options.stable || options.lazer) &&
-        !shouldWriteOnlineBackup
-      ) {
+      if (shouldWriteLocalOsz && (options.stable || options.lazer) && !shouldWriteOnlineBackup) {
         result.outputPath = localOutputDirectory
       }
 

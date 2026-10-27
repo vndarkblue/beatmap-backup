@@ -197,9 +197,47 @@ function normalizeRankStatus(value: unknown): string {
 
 export interface LazerLocalBeatmapset {
   id: string
+  onlineId?: number
+  isOutdatedOrModified?: boolean
   title: string
   artist: string
   files: Array<{ filename: string; hash: string }>
+}
+
+export type LazerLocalIncludeMode = 'local' | 'outdated' | 'both'
+
+export function isLazerBeatmapsetOutdatedOrModified(beatmapset: unknown): boolean {
+  const beatmapsRaw = readProperty(beatmapset, ['Beatmaps', 'beatmaps'])
+  const beatmapsArr = toUnknownArray(beatmapsRaw)
+  if (beatmapsArr.length === 0) return false
+
+  for (const beatmap of beatmapsArr) {
+    const statusRaw = readProperty(beatmap, ['Status', 'status', 'StatusInt', 'statusInt'])
+    const statusNum = typeof statusRaw === 'number' ? statusRaw : Number(statusRaw)
+    // In osu!lazer BeatmapOnlineStatus, -3 is LocallyModified
+    if (Number.isFinite(statusNum) && statusNum === -3) {
+      return true
+    }
+
+    const md5Raw = readProperty(beatmap, ['MD5Hash', 'md5Hash', 'Hash', 'md5'])
+    const onlineMd5Raw = readProperty(beatmap, ['OnlineMD5Hash', 'onlineMD5Hash', 'OnlineHash'])
+    if (
+      typeof md5Raw === 'string' &&
+      md5Raw.trim() !== '' &&
+      typeof onlineMd5Raw === 'string' &&
+      onlineMd5Raw.trim() !== '' &&
+      md5Raw.trim().toLowerCase() !== onlineMd5Raw.trim().toLowerCase()
+    ) {
+      return true
+    }
+
+    const bmOnlineId = readProperty(beatmap, ['OnlineID', 'onlineID'])
+    if (typeof bmOnlineId === 'number' && bmOnlineId <= 0) {
+      return true
+    }
+  }
+
+  return false
 }
 
 export const realmService = {
@@ -245,7 +283,7 @@ export const realmService = {
     }
   },
 
-  async getBeatmapsetIds(): Promise<number[]> {
+  async getBeatmapsetIds(options?: { excludeOutdatedOrModified?: boolean }): Promise<number[]> {
     const realmPath = getResolvedRealmPath()
     let realm: Realm | null = null
 
@@ -297,8 +335,15 @@ export const realmService = {
         scanSummary.processed += 1
         const onlineId = readProperty(beatmapset, ['OnlineID', 'onlineID'])
         if (typeof onlineId === 'number' && Number.isInteger(onlineId) && onlineId > 0) {
-          scanSummary.accepted += 1
-          beatmapsetIds.add(onlineId)
+          if (
+            options?.excludeOutdatedOrModified &&
+            isLazerBeatmapsetOutdatedOrModified(beatmapset)
+          ) {
+            scanSummary.skippedInvalidOnlineId += 1
+          } else {
+            scanSummary.accepted += 1
+            beatmapsetIds.add(onlineId)
+          }
         } else {
           scanSummary.skippedInvalidOnlineId += 1
         }
@@ -510,7 +555,10 @@ export const realmService = {
     }
   },
 
-  async getLazerLocalBeatmapsets(): Promise<LazerLocalBeatmapset[]> {
+  async getLazerLocalBeatmapsets(options?: {
+    includeOnly?: LazerLocalIncludeMode
+  }): Promise<LazerLocalBeatmapset[]> {
+    const includeMode: LazerLocalIncludeMode = options?.includeOnly ?? 'local'
     const realmPath = getResolvedRealmPath()
     let realm: Realm | null = null
 
@@ -537,7 +585,17 @@ export const realmService = {
       for (const beatmapset of beatmapsets) {
         index++
         const onlineId = readProperty(beatmapset, ['OnlineID', 'onlineID'])
-        if (typeof onlineId !== 'number' || onlineId !== -1) continue
+        const isPureLocal = typeof onlineId === 'number' && onlineId === -1
+        const isOutdatedOnline =
+          (includeMode === 'outdated' || includeMode === 'both') &&
+          typeof onlineId === 'number' &&
+          Number.isInteger(onlineId) &&
+          onlineId > 0 &&
+          isLazerBeatmapsetOutdatedOrModified(beatmapset)
+
+        if (includeMode === 'local' && !isPureLocal) continue
+        if (includeMode === 'outdated' && !isOutdatedOnline) continue
+        if (includeMode === 'both' && !isPureLocal && !isOutdatedOnline) continue
 
         if (index % 500 === 0) {
           await new Promise<void>((resolve) => setImmediate(resolve))
@@ -586,7 +644,14 @@ export const realmService = {
         }
 
         if (files.length > 0) {
-          results.push({ id, title, artist, files })
+          results.push({
+            id,
+            ...(typeof onlineId === 'number' && onlineId > 0 ? { onlineId } : {}),
+            ...(isOutdatedOnline ? { isOutdatedOrModified: true } : {}),
+            title,
+            artist,
+            files
+          })
         }
       }
 

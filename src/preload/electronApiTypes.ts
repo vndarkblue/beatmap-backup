@@ -74,6 +74,7 @@ export interface ExportDataOptions {
   lazer: boolean
   backupOnlineIds?: boolean
   backupLocalBeatmaps?: boolean
+  exportOutdatedAsOsz?: boolean
   backupByCollection?: boolean
   collectionMergeMode?: CollectionMergeMode
   selectedCollections?: string[]
@@ -86,6 +87,7 @@ export interface ExportDataResult {
   stats?: CollectionExportStats
   local?: {
     count: number
+    outdatedCount?: number
     outputPath: string
     skipped: {
       withBeatmapsetId: number
@@ -95,6 +97,7 @@ export interface ExportDataResult {
   }
   localLazer?: {
     count: number
+    outdatedCount?: number
     outputPath: string
     skipped: {
       noExportableFiles: number
@@ -108,6 +111,7 @@ export interface ExportEstimateResult {
   count: number
   estimatedBytes: number
   localCount?: number
+  outdatedCount?: number
 }
 
 export interface PreviewCollectionOptions {

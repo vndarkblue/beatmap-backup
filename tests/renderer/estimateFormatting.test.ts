@@ -109,6 +109,30 @@ describe('estimateFormatting', () => {
       }
     )
 
+    it.each(locales)(
+      'formats correctly when online, offline, and outdated/modified beatmaps are selected in $name',
+      ({ t }) => {
+        const message = formatEstimateMessage(
+          {
+            backupOnlineIds: true,
+            backupLocalBeatmaps: true,
+            exportOutdatedAsOsz: true,
+            onlineCount: 500,
+            estimatedBytes: 4096,
+            localCount: 10,
+            outdatedCount: 3
+          },
+          t
+        )
+
+        expect(message).toContain('500')
+        expect(message).toContain('4.00 KB')
+        expect(message).toContain('10')
+        expect(message).toContain('3')
+        expect(message).toContain('.osz')
+      }
+    )
+
     it('returns empty string when no options are selected or counts are missing', () => {
       const t = createTranslator(en)
       expect(

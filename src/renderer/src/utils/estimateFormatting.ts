@@ -8,9 +8,11 @@ export const formatBytes = (bytes: number): string => {
 export interface EstimateFormatOptions {
   backupOnlineIds: boolean
   backupLocalBeatmaps: boolean
+  exportOutdatedAsOsz?: boolean
   onlineCount?: number
   estimatedBytes?: number
   localCount?: number | null
+  outdatedCount?: number | null
 }
 
 export type TranslateFn = (key: string, named?: Record<string, unknown>) => string
@@ -27,6 +29,9 @@ export function formatEstimateMessage(options: EstimateFormatOptions, t: Transla
   }
   if (options.backupLocalBeatmaps && options.localCount != null) {
     estimateParts.push(t('backup.localEstimate', { count: options.localCount }))
+  }
+  if (options.exportOutdatedAsOsz && options.outdatedCount != null) {
+    estimateParts.push(t('backup.outdatedEstimate', { count: options.outdatedCount }))
   }
   return estimateParts.length > 0
     ? t('backup.estimatePrefix', { details: estimateParts.join(' · ') })

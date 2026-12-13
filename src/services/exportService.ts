@@ -10,6 +10,7 @@ import {
   type StableFolderBreakdownScanResult,
   type StableLocalIncludeMode
 } from './localBeatmapExport'
+import { resolveStableFolderBeatmapsetId } from './stableFolderScanner'
 import { atomicWriteFile } from '../utils/fileUtils'
 import {
   buildBackupFileName,
@@ -120,13 +121,8 @@ const scanStableBeatmapsetIds = (songsPath: string): number[] => {
   const folders = fs.readdirSync(songsPath)
   for (const folder of folders) {
     summary.processedFolders += 1
-    const match = folder.match(/^(\d+)\s/)
-    if (!match) {
-      summary.skippedInvalidNames += 1
-      continue
-    }
-    const id = parseInt(match[1])
-    if (isNaN(id)) {
+    const id = resolveStableFolderBeatmapsetId(songsPath, folder)
+    if (id === null) {
       summary.skippedInvalidNames += 1
       continue
     }

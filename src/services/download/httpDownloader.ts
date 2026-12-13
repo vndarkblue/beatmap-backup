@@ -36,6 +36,67 @@ export function sanitizeFileName(name: string): string {
   return safe
 }
 
+function decodePercentSafely(encoded: string): string {
+  try {
+    return decodeURIComponent(encoded)
+  } catch {
+    return encoded.replace(/%(?:[0-9A-Fa-f]{2})+/g, (seq) => {
+      try {
+        return decodeURIComponent(seq)
+      } catch {
+        return seq
+      }
+    })
+  }
+}
+
+export function parseContentDispositionFileName(
+  headerValue: string | string[] | undefined
+): string | null {
+  const raw = Array.isArray(headerValue) ? headerValue.join('; ') : headerValue
+  if (!raw || !raw.trim()) {
+    return null
+  }
+
+  // 1. Prioritize RFC 5987 / RFC 6266 filename*=charset'lang'percent-encoded
+  const extMatch = /(?:^|;)\s*filename\*\s*=\s*([^;\r\n]+)/i.exec(raw)
+  if (extMatch && extMatch[1]) {
+    const cleaned = extMatch[1].trim().replace(/^["']|["']$/g, '')
+    const rfc5987Parts = /^(?:[^']*)'(?:[^']*)'(.+)$/.exec(cleaned)
+    const encodedPart = (rfc5987Parts ? rfc5987Parts[1] : cleaned).trim()
+    if (encodedPart) {
+      const decoded = decodePercentSafely(encodedPart).trim()
+      if (decoded) {
+        return decoded
+      }
+    }
+  }
+
+  // 2. Standard filename="..." or filename=... (explicitly not filename*=)
+  const stdMatch = /(?:^|;)\s*filename\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\r\n]+))/i.exec(raw)
+  if (stdMatch) {
+    const candidate = (stdMatch[1] ?? stdMatch[2] ?? stdMatch[3] ?? '').trim()
+    if (candidate) {
+      return candidate
+    }
+  }
+
+  return null
+}
+
+export function buildCanonicalOszFileName(
+  beatmapsetId: string | number,
+  resolvedTitle: string | null,
+  rawFileName?: string
+): string {
+  const cleanId = String(beatmapsetId).trim()
+  const title = (resolvedTitle && resolvedTitle.trim()) || parseTitleFromFileName(rawFileName)
+  if (title) {
+    return sanitizeFileName(`${cleanId} ${title}.osz`)
+  }
+  return sanitizeFileName(`${cleanId}.osz`)
+}
+
 export function parseRetryAfterMs(value: string | string[] | undefined): number | undefined {
   const raw = Array.isArray(value) ? value[0] : value
   if (!raw) {
@@ -274,20 +335,17 @@ export async function downloadFile(
           const totalSize = parseInt(response.headers['content-length'] || '0', 10)
 
           // Get filename from Content-Disposition header or fallback to beatmapsetId
-          let fileName = `${task.beatmapsetId}.osz`
-          const contentDisposition = response.headers['content-disposition']
-          if (contentDisposition) {
-            const matches = /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/.exec(contentDisposition)
-            if (matches && matches[1]) {
-              fileName = matches[1].replace(/['"]/g, '')
-            }
-          }
-          fileName = sanitizeFileName(fileName)
-          finalFilePath = path.join(downloadPath, fileName)
-          tempFilePath = `${finalFilePath}.part`
+          const headerFileName = parseContentDispositionFileName(
+            response.headers['content-disposition']
+          )
+          const initialFileName = sanitizeFileName(headerFileName || `${task.beatmapsetId}.osz`)
+          tempFilePath = path.join(
+            downloadPath,
+            `.${task.beatmapsetId}-${startTime}-${Math.random().toString(36).slice(2, 8)}.osz.part`
+          )
 
-          task.fileName = fileName
-          task.beatmapTitle = parseTitleFromFileName(fileName)
+          task.fileName = initialFileName
+          task.beatmapTitle = parseTitleFromFileName(headerFileName ?? initialFileName)
           onProgress(task)
 
           writer = fs.createWriteStream(tempFilePath)
@@ -314,7 +372,7 @@ export async function downloadFile(
           writer.on('finish', () => {
             cleanupTimer()
             const downloadedBytes = tracker.getTotalBytes()
-            if (!finalFilePath || !tempFilePath) {
+            if (!tempFilePath) {
               failWithCleanup(new Error('Download finalize failed: missing target path'))
               return
             }
@@ -326,29 +384,58 @@ export async function downloadFile(
               )
               return
             }
-            fs.rename(tempFilePath, finalFilePath, (renameError) => {
-              if (renameError) {
-                failWithCleanup(renameError)
-                return
+
+            let resolvedTitle: string | null = null
+            try {
+              resolvedTitle = resolveBeatmapTitle(
+                tempFilePath,
+                headerFileName ?? initialFileName,
+                task.beatmapsetId
+              )
+            } catch (err) {
+              if (is.dev) {
+                console.warn('[DownloadDebug] Failed to resolve beatmap title:', err)
               }
+            }
+
+            const canonicalFileName = buildCanonicalOszFileName(
+              task.beatmapsetId,
+              resolvedTitle,
+              headerFileName ?? initialFileName
+            )
+            finalFilePath = path.join(downloadPath, canonicalFileName)
+            const targetPath = finalFilePath
+            const partPath = tempFilePath
+
+            const finalizeSuccess = (): void => {
               if (requestSettled) return
               requestSettled = true
               task.status = 'completed'
               task.progress = 100
               task.speed = 0
               task.remainingTime = 0
-              task.filePath = finalFilePath
-              try {
-                const title = resolveBeatmapTitle(finalFilePath, task.fileName, task.beatmapsetId)
-                if (title) {
-                  task.beatmapTitle = title
-                }
-              } catch (err) {
-                if (is.dev) {
-                  console.warn('[DownloadDebug] Failed to resolve beatmap title:', err)
-                }
+              task.fileName = canonicalFileName
+              task.filePath = targetPath
+              if (resolvedTitle) {
+                task.beatmapTitle = resolvedTitle
               }
               resolve({ startTime })
+            }
+
+            fs.rename(partPath, targetPath, (renameError) => {
+              if (renameError) {
+                fs.unlink(targetPath, () => {
+                  fs.rename(partPath, targetPath, (retryError) => {
+                    if (retryError) {
+                      failWithCleanup(retryError)
+                      return
+                    }
+                    finalizeSuccess()
+                  })
+                })
+                return
+              }
+              finalizeSuccess()
             })
           })
         }

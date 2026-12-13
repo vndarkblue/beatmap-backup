@@ -93,6 +93,12 @@ watch(
     if (typeof document !== 'undefined') {
       document.documentElement.lang = newLocale
     }
+    if (
+      typeof window !== 'undefined' &&
+      (newLocale === 'en' || newLocale === 'vi' || newLocale === 'ja')
+    ) {
+      void window.electronAPI?.settings?.update({ locale: newLocale })
+    }
   },
   { immediate: true }
 )
@@ -146,6 +152,9 @@ const syncThemeFromLocalPreference = (): void => {
   theme.global.name.value = nextTheme
   document.documentElement.classList.toggle('theme-dark', isDark)
   document.documentElement.classList.toggle('theme-light', !isDark)
+  if (typeof window !== 'undefined') {
+    void window.electronAPI?.settings?.update({ theme: nextTheme })
+  }
 }
 
 const validateOsuPaths = async (): Promise<void> => {
@@ -232,6 +241,9 @@ const saveDarkMode = (isDark: boolean): void => {
   localStorage.setItem(THEME_PREF_KEY, nextTheme)
   document.documentElement.classList.toggle('theme-dark', isDark)
   document.documentElement.classList.toggle('theme-light', !isDark)
+  if (typeof window !== 'undefined') {
+    void window.electronAPI?.settings?.update({ theme: nextTheme })
+  }
 }
 
 const toggleTheme = async (): Promise<void> => {

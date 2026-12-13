@@ -3,6 +3,7 @@ import path from 'path'
 import fs from 'fs'
 import https from 'https'
 import crypto from 'crypto'
+import { spawn } from 'child_process'
 import { autoUpdater, type UpdateInfo } from 'electron-updater'
 import type {
   AppDistributionType,
@@ -11,6 +12,7 @@ import type {
 } from '../preload/electronApiTypes'
 import { GITHUB_CONFIG } from '../config/appConstants'
 import { isPortableMode } from '../main/portable'
+import { isSafePathToShow, isValidExternalUrl, safeJoinWithinRoot } from '../main/pathGuards'
 
 type UpdateEventListener = (event: UpdatePushEvent) => void
 
@@ -128,6 +130,49 @@ export function parseSha512FromYaml(yamlContent: string, targetFileName?: string
   return null
 }
 
+export interface GitHubReleaseAssetInfo {
+  name: string
+  browser_download_url: string
+  size?: number
+  digest?: string | null
+}
+
+export interface GitHubLatestReleasePayload {
+  tag_name: string
+  html_url?: string
+  body?: string
+  published_at?: string
+  assets?: GitHubReleaseAssetInfo[]
+}
+
+export function extractAppImageFileNameFromYaml(yamlContent: string): string | null {
+  if (!yamlContent) return null
+
+  const pathMatch = yamlContent.match(/^path:\s*['"]?([^'"\r\n]+\.AppImage)['"]?\s*$/im)
+  if (pathMatch && pathMatch[1]) {
+    return path.posix.basename(pathMatch[1].trim().replace(/\\/g, '/'))
+  }
+
+  const urlMatch = yamlContent.match(/(?:^|\s|-)url:\s*['"]?([^'"\r\n]+\.AppImage)['"]?\s*$/im)
+  if (urlMatch && urlMatch[1]) {
+    return path.posix.basename(urlMatch[1].trim().replace(/\\/g, '/'))
+  }
+
+  return null
+}
+
+export function verifySha256Checksum(computedDigest: Buffer, expectedDigest: string): boolean {
+  if (!computedDigest || computedDigest.length === 0 || !expectedDigest) return false
+  const cleaned = expectedDigest
+    .trim()
+    .replace(/^sha256:/i, '')
+    .trim()
+  if (!cleaned) return false
+  const hexDigest = computedDigest.toString('hex')
+  const base64Digest = computedDigest.toString('base64')
+  return cleaned.toLowerCase() === hexDigest.toLowerCase() || cleaned === base64Digest
+}
+
 export function verifyChecksum(computedDigest: Buffer, expectedSha512: string): boolean {
   if (!computedDigest || !expectedSha512) return false
   const expected = expectedSha512.trim()
@@ -151,6 +196,12 @@ export class UpdateService {
   private static instance: UpdateService | null = null
   private listeners: Set<UpdateEventListener> = new Set()
   private latestUpdateInfo: UpdateInfo | null = null
+  private fallbackReleaseInfo: {
+    version: string
+    htmlUrl?: string
+    asset?: GitHubReleaseAssetInfo
+  } | null = null
+  private stagedFallbackInstallerPath: string | null = null
   private isChecking = false
   private isDownloading = false
   private isDownloaded = false
@@ -321,6 +372,8 @@ export class UpdateService {
       this.isChecking = true
       const result = await autoUpdater.checkForUpdates()
       if (result && result.updateInfo) {
+        this.fallbackReleaseInfo = null
+        this.stagedFallbackInstallerPath = null
         const info = result.updateInfo
         const hasUpdate = isNewerVersion(info.version, this.getAppVersion())
         const checkResult: UpdateCheckResult = {
@@ -336,6 +389,10 @@ export class UpdateService {
       }
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err)
+      const fallbackResult = await this.checkViaGitHubReleasesApi(distType)
+      if (fallbackResult) {
+        return fallbackResult
+      }
       console.warn('Update check failed:', errorMessage)
       return {
         hasUpdate: false,
@@ -356,6 +413,94 @@ export class UpdateService {
     )
   }
 
+  private selectPlatformReleaseAsset(
+    assets: GitHubReleaseAssetInfo[] | undefined,
+    distType: AppDistributionType
+  ): GitHubReleaseAssetInfo | undefined {
+    if (!Array.isArray(assets) || assets.length === 0) return undefined
+    if (distType === 'win-installer') {
+      return (
+        assets.find((a) => /(?:^|[-_])setup\.exe$|\.msi$/i.test(a.name)) ??
+        assets.find((a) => /setup.*\.exe$/i.test(a.name)) ??
+        assets.find((a) => /\.exe$/i.test(a.name) && !/portable/i.test(a.name))
+      )
+    }
+    if (distType === 'linux-appimage' || distType === 'linux-other') {
+      return assets.find((a) => /\.AppImage$/i.test(a.name))
+    }
+    return undefined
+  }
+
+  private async checkViaGitHubReleasesApi(
+    distType: AppDistributionType
+  ): Promise<UpdateCheckResult | null> {
+    const owner = GITHUB_CONFIG.OWNER
+    const candidateRepos = [GITHUB_CONFIG.NEXT_REPO, GITHUB_CONFIG.REPO]
+
+    for (const repo of candidateRepos) {
+      const apiUrl = `https://api.github.com/repos/${owner}/${repo}/releases/latest`
+      try {
+        const rawJson = await this.fetchText(apiUrl)
+        const payload = JSON.parse(rawJson) as GitHubLatestReleasePayload
+        if (!payload || typeof payload.tag_name !== 'string') {
+          continue
+        }
+
+        const remoteVersion = payload.tag_name.replace(/^v/i, '').trim()
+        if (!remoteVersion) {
+          continue
+        }
+
+        const hasUpdate = isNewerVersion(remoteVersion, this.getAppVersion())
+        const matchedAsset = this.selectPlatformReleaseAsset(payload.assets, distType)
+        const validHtmlUrl =
+          payload.html_url && isValidExternalUrl(payload.html_url) ? payload.html_url : undefined
+
+        this.latestUpdateInfo = null
+        this.isDownloaded = false
+        this.stagedFallbackInstallerPath = null
+        this.fallbackReleaseInfo = hasUpdate
+          ? {
+              version: remoteVersion,
+              htmlUrl: validHtmlUrl,
+              asset: matchedAsset
+            }
+          : null
+
+        const checkResult: UpdateCheckResult = {
+          hasUpdate,
+          currentVersion: this.getAppVersion(),
+          latestVersion: hasUpdate ? remoteVersion : undefined,
+          releaseNotes: hasUpdate ? formatReleaseNotes(payload.body) : undefined,
+          releaseDate: hasUpdate ? payload.published_at : undefined,
+          distributionType: distType,
+          downloadUrl:
+            hasUpdate && matchedAsset && isValidExternalUrl(matchedAsset.browser_download_url)
+              ? matchedAsset.browser_download_url
+              : undefined
+        }
+
+        this.lastCheckResult = checkResult
+        if (hasUpdate) {
+          this.emit({ event: 'updateAvailable', data: checkResult })
+        } else {
+          this.emit({
+            event: 'updateNotAvailable',
+            data: {
+              currentVersion: this.getAppVersion(),
+              distributionType: distType
+            }
+          })
+        }
+        return checkResult
+      } catch {
+        // Try next candidate repository
+      }
+    }
+
+    return null
+  }
+
   public async downloadUpdate(): Promise<{ success: boolean; message?: string }> {
     const distType = this.getDistributionType()
     if (distType === 'win-portable') {
@@ -374,6 +519,10 @@ export class UpdateService {
       return { success: false, message: 'Download already in progress' }
     }
 
+    if (this.fallbackReleaseInfo) {
+      return this.downloadFallbackWindowsInstaller(this.fallbackReleaseInfo)
+    }
+
     try {
       this.isDownloading = true
       await autoUpdater.downloadUpdate()
@@ -385,13 +534,118 @@ export class UpdateService {
     }
   }
 
-  public installUpdate(): void {
-    if (this.isDownloaded) {
-      autoUpdater.quitAndInstall(false, true)
+  private async downloadFallbackWindowsInstaller(fallback: {
+    version: string
+    asset?: GitHubReleaseAssetInfo
+  }): Promise<{ success: boolean; message?: string }> {
+    const asset = fallback.asset
+    if (!asset || !asset.name || !isValidExternalUrl(asset.browser_download_url)) {
+      const message = 'No valid Windows installer asset found in GitHub release'
+      this.emit({ event: 'error', data: { message } })
+      return { success: false, message }
+    }
+
+    if (!asset.digest || !asset.digest.trim()) {
+      const message = `Cannot verify update: SHA-256 checksum digest missing for ${path.basename(asset.name)}`
+      this.emit({ event: 'error', data: { message } })
+      return { success: false, message }
+    }
+
+    const safeBaseName = path.posix.basename(asset.name.replace(/\\/g, '/'))
+    const updaterDir = path.join(app.getPath('temp'), 'osu-backup-updater')
+    const safeJoin = safeJoinWithinRoot(updaterDir, safeBaseName)
+    if (!safeJoin.valid || !safeJoin.joinedPath) {
+      const message = 'Unsafe installer asset filename rejected'
+      this.emit({ event: 'error', data: { message } })
+      return { success: false, message }
+    }
+
+    const destPath = safeJoin.joinedPath
+    this.stagedFallbackInstallerPath = null
+    this.isDownloaded = false
+
+    try {
+      this.isDownloading = true
+      fs.mkdirSync(updaterDir, { recursive: true })
+
+      this.emit({
+        event: 'downloadProgress',
+        data: { percent: 0, bytesPerSecond: 0, transferred: 0, total: 100 }
+      })
+
+      const { sha256 } = await this.downloadFileWithDigests(
+        asset.browser_download_url,
+        destPath,
+        (transferred, total) => {
+          const percent = total > 0 ? Math.min(100, Math.round((transferred / total) * 100)) : 0
+          this.emit({
+            event: 'downloadProgress',
+            data: { percent, bytesPerSecond: 0, transferred, total }
+          })
+        }
+      )
+
+      if (!verifySha256Checksum(sha256, asset.digest)) {
+        try {
+          if (fs.existsSync(destPath)) {
+            fs.unlinkSync(destPath)
+          }
+        } catch {
+          // Ignore cleanup error
+        }
+        throw new Error('Update verification failed: SHA-256 checksum mismatch')
+      }
+
+      this.stagedFallbackInstallerPath = destPath
+      this.isDownloading = false
+      this.isDownloaded = true
+      this.emit({
+        event: 'updateDownloaded',
+        data: { version: fallback.version }
+      })
+      return { success: true }
+    } catch (err) {
+      this.isDownloading = false
+      this.stagedFallbackInstallerPath = null
+      try {
+        if (fs.existsSync(destPath)) {
+          fs.unlinkSync(destPath)
+        }
+      } catch {
+        // Ignore cleanup error
+      }
+      const message = err instanceof Error ? err.message : String(err)
+      this.emit({ event: 'error', data: { message } })
+      return { success: false, message }
     }
   }
 
+  public installUpdate(): void {
+    if (!this.isDownloaded) {
+      return
+    }
+    if (this.stagedFallbackInstallerPath && fs.existsSync(this.stagedFallbackInstallerPath)) {
+      const child = spawn(this.stagedFallbackInstallerPath, [], {
+        detached: true,
+        stdio: 'ignore'
+      })
+      child.unref()
+      app.quit()
+      return
+    }
+    autoUpdater.quitAndInstall(false, true)
+  }
+
   public async openReleasePage(version?: string): Promise<void> {
+    if (
+      !version &&
+      this.fallbackReleaseInfo?.htmlUrl &&
+      isValidExternalUrl(this.fallbackReleaseInfo.htmlUrl)
+    ) {
+      await shell.openExternal(this.fallbackReleaseInfo.htmlUrl)
+      return
+    }
+
     const owner = GITHUB_CONFIG.OWNER
     const repo = GITHUB_CONFIG.REPO
     let url = `https://github.com/${owner}/${repo}/releases/latest`
@@ -399,7 +653,9 @@ export class UpdateService {
       const cleanVersion = version.startsWith('v') ? version : `v${version}`
       url = `https://github.com/${owner}/${repo}/releases/tag/${cleanVersion}`
     }
-    await shell.openExternal(url)
+    if (isValidExternalUrl(url)) {
+      await shell.openExternal(url)
+    }
   }
 
   public getExpectedSha512ForFile(fileName: string): string | null {
@@ -429,13 +685,16 @@ export class UpdateService {
   public async fetchLinuxUpdateYml(version: string): Promise<string | null> {
     const cleanVersion = version.replace(/^v/, '')
     const owner = GITHUB_CONFIG.OWNER
-    const repo = GITHUB_CONFIG.REPO
-    const url = `https://github.com/${owner}/${repo}/releases/download/v${cleanVersion}/latest-linux.yml`
-    try {
-      return await this.fetchText(url)
-    } catch {
-      return null
+    const candidateRepos = [GITHUB_CONFIG.NEXT_REPO, GITHUB_CONFIG.REPO]
+    for (const repo of candidateRepos) {
+      const url = `https://github.com/${owner}/${repo}/releases/download/v${cleanVersion}/latest-linux.yml`
+      try {
+        return await this.fetchText(url)
+      } catch {
+        // Try fallback repository name
+      }
     }
+    return null
   }
 
   public fetchText(url: string, redirectCount = 0): Promise<string> {
@@ -472,55 +731,107 @@ export class UpdateService {
     })
   }
 
+  private resolveAppImageFromUpdateInfo(): string | null {
+    if (!this.latestUpdateInfo) return null
+    if (Array.isArray(this.latestUpdateInfo.files)) {
+      const appImageEntry = this.latestUpdateInfo.files.find(
+        (f) => f && typeof f.url === 'string' && /\.AppImage$/i.test(f.url)
+      )
+      if (appImageEntry) {
+        return path.posix.basename(appImageEntry.url.replace(/\\/g, '/'))
+      }
+    }
+    if (
+      typeof this.latestUpdateInfo.path === 'string' &&
+      /\.AppImage$/i.test(this.latestUpdateInfo.path)
+    ) {
+      return path.posix.basename(this.latestUpdateInfo.path.replace(/\\/g, '/'))
+    }
+    return null
+  }
+
   public async downloadLinuxAppImage(
     targetVersion?: string
   ): Promise<{ success: boolean; message?: string }> {
-    const version = targetVersion || this.latestUpdateInfo?.version
+    const version =
+      targetVersion || this.latestUpdateInfo?.version || this.fallbackReleaseInfo?.version
     if (!version) {
       return { success: false, message: 'No target version available' }
     }
 
     const cleanVersion = version.replace(/^v/, '')
     const owner = GITHUB_CONFIG.OWNER
-    const repo = GITHUB_CONFIG.REPO
-    const fileName = `beatmap-backup-${cleanVersion}.AppImage`
-    const downloadUrl = `https://github.com/${owner}/${repo}/releases/download/v${cleanVersion}/${fileName}`
     const downloadsDir = app.getPath('downloads')
-    const destPath = path.join(downloadsDir, fileName)
 
     try {
       this.isDownloading = true
 
-      // 1. Resolve expected SHA-512 checksum
-      let expectedSha512 = this.getExpectedSha512ForFile(fileName)
-      if (!expectedSha512) {
+      // 1. Resolve AppImage filename dynamically (no hardcoded beatmap-backup prefix) and SHA-512 checksum
+      let resolvedFileName = this.resolveAppImageFromUpdateInfo()
+      let expectedSha512 = resolvedFileName ? this.getExpectedSha512ForFile(resolvedFileName) : null
+
+      if (!resolvedFileName || !expectedSha512) {
         const ymlContent = await this.fetchLinuxUpdateYml(cleanVersion)
         if (ymlContent) {
-          expectedSha512 = parseSha512FromYaml(ymlContent, fileName)
+          if (!resolvedFileName) {
+            resolvedFileName = extractAppImageFileNameFromYaml(ymlContent)
+          }
+          const candidateForHash = resolvedFileName || `beatmap-backup-${cleanVersion}.AppImage`
+          expectedSha512 = expectedSha512 || parseSha512FromYaml(ymlContent, candidateForHash)
+          if (!resolvedFileName && expectedSha512) {
+            resolvedFileName = candidateForHash
+          }
         }
       }
 
+      const safeFileName = path.posix.basename(
+        (resolvedFileName || `beatmap-backup-${cleanVersion}.AppImage`).replace(/\\/g, '/')
+      )
       if (!expectedSha512) {
-        throw new Error(`Cannot verify update: SHA-512 checksum not found for ${fileName}`)
+        expectedSha512 = this.getExpectedSha512ForFile(safeFileName)
       }
 
-      // 2. Download and calculate SHA-512 hash in stream
+      if (!expectedSha512) {
+        throw new Error(`Cannot verify update: SHA-512 checksum not found for ${safeFileName}`)
+      }
+
+      const safeDest = safeJoinWithinRoot(downloadsDir, safeFileName)
+      if (!safeDest.valid || !safeDest.joinedPath) {
+        throw new Error(`Unsafe AppImage filename rejected: ${safeFileName}`)
+      }
+      const destPath = safeDest.joinedPath
+
+      // 2. Download and calculate SHA-512 hash in stream (try matching repo first, fallback to legacy/next repo)
       this.emit({
         event: 'downloadProgress',
         data: { percent: 0, bytesPerSecond: 0, transferred: 0, total: 100 }
       })
 
-      const computedDigest = await this.downloadFile(
-        downloadUrl,
-        destPath,
-        (transferred, total) => {
-          const percent = total > 0 ? Math.min(100, Math.round((transferred / total) * 100)) : 0
-          this.emit({
-            event: 'downloadProgress',
-            data: { percent, bytesPerSecond: 0, transferred, total }
+      const repoOrder = /^osu[-_]?backup/i.test(safeFileName)
+        ? [GITHUB_CONFIG.NEXT_REPO, GITHUB_CONFIG.REPO]
+        : [GITHUB_CONFIG.REPO, GITHUB_CONFIG.NEXT_REPO]
+
+      let computedDigest: Buffer | null = null
+      let lastDownloadErr: unknown = null
+      for (const repo of repoOrder) {
+        const downloadUrl = `https://github.com/${owner}/${repo}/releases/download/v${cleanVersion}/${safeFileName}`
+        try {
+          computedDigest = await this.downloadFile(downloadUrl, destPath, (transferred, total) => {
+            const percent = total > 0 ? Math.min(100, Math.round((transferred / total) * 100)) : 0
+            this.emit({
+              event: 'downloadProgress',
+              data: { percent, bytesPerSecond: 0, transferred, total }
+            })
           })
+          break
+        } catch (dlErr) {
+          lastDownloadErr = dlErr
         }
-      )
+      }
+
+      if (!computedDigest) {
+        throw lastDownloadErr instanceof Error ? lastDownloadErr : new Error('Download failed')
+      }
 
       // 3. Verify checksum
       const isChecksumValid = verifyChecksum(computedDigest, expectedSha512)
@@ -549,7 +860,9 @@ export class UpdateService {
         data: { version: cleanVersion }
       })
 
-      shell.showItemInFolder(destPath)
+      if (isSafePathToShow(destPath)) {
+        shell.showItemInFolder(destPath)
+      }
       return { success: true }
     } catch (err) {
       this.isDownloading = false
@@ -559,11 +872,11 @@ export class UpdateService {
     }
   }
 
-  private downloadFile(
+  private downloadFileWithDigests(
     url: string,
     destPath: string,
     onProgress: (transferred: number, total: number) => void
-  ): Promise<Buffer> {
+  ): Promise<{ sha512: Buffer; sha256: Buffer }> {
     return new Promise((resolve, reject) => {
       const handleRequest = (currentUrl: string, redirectCount = 0): void => {
         if (redirectCount > 10) {
@@ -592,18 +905,25 @@ export class UpdateService {
             const total = parseInt(res.headers['content-length'] || '0', 10)
             let transferred = 0
             const fileStream = fs.createWriteStream(destPath)
-            const hash = crypto.createHash('sha512')
+            const sha512Hash = crypto.createHash('sha512')
+            const sha256Hash = crypto.createHash('sha256')
 
             res.on('data', (chunk: Buffer) => {
               transferred += chunk.length
-              hash.update(chunk)
+              sha512Hash.update(chunk)
+              sha256Hash.update(chunk)
               onProgress(transferred, total)
             })
 
             res.pipe(fileStream)
 
             fileStream.on('finish', () => {
-              fileStream.close(() => resolve(hash.digest()))
+              fileStream.close(() =>
+                resolve({
+                  sha512: sha512Hash.digest(),
+                  sha256: sha256Hash.digest()
+                })
+              )
             })
 
             fileStream.on('error', (err) => {
@@ -622,6 +942,14 @@ export class UpdateService {
 
       handleRequest(url)
     })
+  }
+
+  private downloadFile(
+    url: string,
+    destPath: string,
+    onProgress: (transferred: number, total: number) => void
+  ): Promise<Buffer> {
+    return this.downloadFileWithDigests(url, destPath, onProgress).then((d) => d.sha512)
   }
 
   public checkOnStartup(): void {

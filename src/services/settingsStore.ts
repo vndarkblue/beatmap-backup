@@ -1,6 +1,9 @@
 import { safeStorage } from 'electron'
 import Store from 'electron-store'
 
+export type ThemePreference = 'light' | 'dark'
+export type SupportedLocale = 'en' | 'vi' | 'ja'
+
 export interface Settings {
   osuStablePath: string
   osuStableSongsPath: string
@@ -14,6 +17,11 @@ export interface Settings {
   queueCheckpointIntervalMs: number
   maxCheckpointFileSizeMB: number
   beatconnectApiTokenEncrypted: string
+  theme: ThemePreference
+  locale: SupportedLocale
+  noVideo: boolean
+  removeFromStable: boolean
+  removeFromLazer: boolean
 }
 
 const defaultSettings: Settings = {
@@ -28,7 +36,12 @@ const defaultSettings: Settings = {
   downloadPath: '',
   queueCheckpointIntervalMs: 1500,
   maxCheckpointFileSizeMB: 20,
-  beatconnectApiTokenEncrypted: ''
+  beatconnectApiTokenEncrypted: '',
+  theme: 'light',
+  locale: 'en',
+  noVideo: false,
+  removeFromStable: false,
+  removeFromLazer: false
 }
 
 // @ts-ignore - Store type definition is incomplete in electron-store package
@@ -50,7 +63,12 @@ export const getSettings = (): Settings => {
     downloadPath: settingsStore.get('downloadPath', ''),
     queueCheckpointIntervalMs: settingsStore.get('queueCheckpointIntervalMs', 1500),
     maxCheckpointFileSizeMB: settingsStore.get('maxCheckpointFileSizeMB', 20),
-    beatconnectApiTokenEncrypted: settingsStore.get('beatconnectApiTokenEncrypted', '')
+    beatconnectApiTokenEncrypted: settingsStore.get('beatconnectApiTokenEncrypted', ''),
+    theme: settingsStore.get('theme', 'light'),
+    locale: settingsStore.get('locale', 'en'),
+    noVideo: settingsStore.get('noVideo', false),
+    removeFromStable: settingsStore.get('removeFromStable', false),
+    removeFromLazer: settingsStore.get('removeFromLazer', false)
   }
 }
 

@@ -10,6 +10,9 @@ import {
   type OnlineBeatmapsetMetadata,
   type LocalBeatmapDiffInfo
 } from './onlineBeatmapService'
+import { parseOsuFileMetadataIds, resolveStableFolderBeatmapsetId } from './stableFolderScanner'
+
+export { parseOsuFileMetadataIds }
 
 export interface LocalBeatmapProgressEvent {
   current: number
@@ -90,13 +93,6 @@ for (let i = 0; i < 256; i++) {
 }
 
 const getDefaultOutputDirectoryName = (): string => buildLocalOszDirectoryName()
-
-const extractBeatmapsetIdPrefix = (folderName: string): number | null => {
-  const match = folderName.match(/^(\d+)(?:$|\s)/)
-  if (!match) return null
-  const parsed = parseInt(match[1], 10)
-  return Number.isNaN(parsed) ? null : parsed
-}
 
 const getOsuFilePaths = (folderPath: string): string[] => {
   const entries = fs.readdirSync(folderPath, { withFileTypes: true })
@@ -315,44 +311,6 @@ const buildLazerOszName = (beatmapset: LazerLocalBeatmapset): string => {
   return `${idPrefix} ${namePart}`
 }
 
-export const parseOsuFileMetadataIds = (
-  osuFilePath: string
-): { beatmapId: number | null; beatmapsetId: number | null; version?: string } => {
-  const raw = fs.readFileSync(osuFilePath)
-  const headerText = raw.subarray(0, 8192).toString('utf-8')
-  let beatmapId: number | null = null
-  let beatmapsetId: number | null = null
-  let version: string | undefined
-
-  for (const line of headerText.split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (
-      /^\[(?:HitObjects|TimingPoints|Events)\]$/i.test(trimmed) &&
-      (beatmapId !== null || beatmapsetId !== null)
-    ) {
-      break
-    }
-    const bmMatch = trimmed.match(/^BeatmapID\s*:\s*(-?\d+)$/i)
-    if (bmMatch) {
-      const parsed = parseInt(bmMatch[1], 10)
-      if (!Number.isNaN(parsed)) beatmapId = parsed
-      continue
-    }
-    const setMatch = trimmed.match(/^BeatmapSetID\s*:\s*(-?\d+)$/i)
-    if (setMatch) {
-      const parsed = parseInt(setMatch[1], 10)
-      if (!Number.isNaN(parsed)) beatmapsetId = parsed
-      continue
-    }
-    const vMatch = trimmed.match(/^Version\s*:\s*(.+)$/i)
-    if (vMatch) {
-      version = vMatch[1].trim()
-    }
-  }
-
-  return { beatmapId, beatmapsetId, version }
-}
-
 export const isStableFolderOutdatedOrModified = (
   folderId: number,
   osuFilePaths: string[],
@@ -437,7 +395,7 @@ const getStableLocalBeatmapFolders = (
 
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
-    const folderId = extractBeatmapsetIdPrefix(entry.name)
+    const folderId = resolveStableFolderBeatmapsetId(songsPath, entry.name)
 
     if (folderId !== null) {
       if (mode === 'local') {

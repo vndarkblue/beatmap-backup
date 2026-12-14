@@ -91,8 +91,9 @@ jobs:
           ./appimagetool --appimage-extract
           mv squashfs-root appimagetool-dir
 
-          # 3. Extract the built AppImage payload
+          # 3. Extract the built AppImage payload and ensure 0755 permissions for appimagetool
           "$APPIMAGE_FILE" --appimage-extract
+          chmod 755 squashfs-root
 
           # 4. Repack with appimagetool embedding standard update information
           # This embeds .upd_info into the AppImage and generates $APPIMAGE_FILE.zsync

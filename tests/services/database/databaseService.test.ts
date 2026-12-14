@@ -6,7 +6,8 @@ import { DatabaseService } from '../../../src/services/database/databaseService'
 import type {
   NormalizedBeatmapRecord,
   NormalizedBeatmapsetRecord,
-  CollectionMapCacheRecord
+  CollectionMapCacheRecord,
+  OnlineBeatmapsetCacheRecord
 } from '../../../src/services/database/types'
 import { CURRENT_SCHEMA_VERSION } from '../../../src/services/database/schema'
 
@@ -527,6 +528,65 @@ describe('DatabaseService (Integration)', () => {
       }
       dbService.upsertBatch([set], [], Date.now())
       expect(dbService.getBeatmapsetTitle(705)).toBeNull()
+    })
+  })
+
+  describe('onlineBeatmapsetCache', () => {
+    it('returns null when beatmapset cache entry does not exist', () => {
+      expect(dbService.getOnlineBeatmapsetCache(999999)).toBeNull()
+    })
+
+    it('upserts and retrieves a single online beatmapset cache record', () => {
+      const record: OnlineBeatmapsetCacheRecord = {
+        beatmapsetId: 123456,
+        status: 1,
+        lastUpdated: '2026-10-01T00:00:00Z',
+        diffHashesJson: JSON.stringify({ 1001: 'abc123' }),
+        diffNamesJson: JSON.stringify({ 1001: 'Insane' }),
+        cachedAt: 1700000000000,
+        expiresAt: 1700086400000
+      }
+
+      dbService.upsertOnlineBeatmapsetCache(record)
+      expect(dbService.getOnlineBeatmapsetCache(123456)).toEqual(record)
+
+      const updated: OnlineBeatmapsetCacheRecord = {
+        ...record,
+        status: 4,
+        lastUpdated: '2026-10-15T00:00:00Z',
+        expiresAt: 1700172800000
+      }
+      dbService.upsertOnlineBeatmapsetCache(updated)
+      expect(dbService.getOnlineBeatmapsetCache(123456)).toEqual(updated)
+    })
+
+    it('handles empty and multi-record batch upserts for online beatmapset cache', () => {
+      expect(() => dbService.upsertOnlineBeatmapsetCacheBatch([])).not.toThrow()
+
+      const records: OnlineBeatmapsetCacheRecord[] = [
+        {
+          beatmapsetId: 200001,
+          status: 1,
+          lastUpdated: '2026-09-01T00:00:00Z',
+          diffHashesJson: '{"1":"md5_1"}',
+          diffNamesJson: '{"1":"Normal"}',
+          cachedAt: 1700000000000,
+          expiresAt: 1700086400000
+        },
+        {
+          beatmapsetId: 200002,
+          status: -99,
+          lastUpdated: '',
+          diffHashesJson: '{}',
+          diffNamesJson: '{}',
+          cachedAt: 1700000000000,
+          expiresAt: 1700086400000
+        }
+      ]
+
+      dbService.upsertOnlineBeatmapsetCacheBatch(records)
+      expect(dbService.getOnlineBeatmapsetCache(200001)).toEqual(records[0])
+      expect(dbService.getOnlineBeatmapsetCache(200002)).toEqual(records[1])
     })
   })
 })

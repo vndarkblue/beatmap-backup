@@ -35,6 +35,11 @@ Beatmap Backup
 
 </div>
 
+> [!IMPORTANT]
+> Dự án hiện đang được viết lại bằng **Rust** nhằm cải thiện hiệu năng và xây dựng nền tảng cho các tính năng mới trong tương lai.
+>
+> Cho đến khi phiên bản mới sẵn sàng, phiên bản Electron hiện tại sẽ ở **chế độ bảo trì** — **không bổ sung tính năng mới**, chỉ phát hành các bản sửa lỗi. Người dùng từ phiên bản `v1.3.2` trở lên sẽ có thể nâng cấp mượt mà khi phiên bản mới ra mắt.
+
 ## ℹ️ Giới thiệu <a id="about"></a>
 
 Ứng dụng desktop cho người chơi osu! để sao lưu và chia sẻ bộ sưu tập beatmap. Thay vì sao chép hàng trăm gigabyte file beatmap, Beatmap Backup lưu lại danh sách ID của các bộ beatmap (beatmapset) — thường chỉ vài trăm kilobyte — và tự động tải lại chúng từ các máy chủ mirror công khai khi bạn cần khôi phục.

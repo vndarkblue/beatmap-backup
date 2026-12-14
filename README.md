@@ -35,6 +35,11 @@ Beatmap Backup
 
 </div>
 
+> [!IMPORTANT]
+> This project is currently being rewritten in **Rust** to improve performance and lay the groundwork for future features.
+>
+> Until the new version is ready, this Electron version is in **maintenance mode** — **no new features will be added**, and only bug fixes will be released. Users on `v1.3.2+` will be able to upgrade smoothly once the new version launches.
+
 ## ℹ️ About <a id="about"></a>
 
 A desktop app for osu! players to back up and share their beatmap collection. Instead of copying hundreds of gigabytes of beatmap files, Beatmap Backup saves a list of your beatmapset IDs — usually a few hundred kilobytes — and re-downloads the beatmaps from public mirrors when you restore.

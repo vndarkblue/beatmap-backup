@@ -40,6 +40,13 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
+      - name: Prepare Tauri build placeholders
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          New-Item -ItemType Directory -Force -Path sidecars/lazer-realm-reader/bin/Release/net8.0/win-x64/publish | Out-Null
+          New-Item -ItemType File -Force -Path sidecars/lazer-realm-reader/bin/Release/net8.0/win-x64/publish/ci-placeholder.txt | Out-Null
+
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -47,7 +54,7 @@ jobs:
         shell: pwsh
         run: |
           cargo test --package beatmap-backup-tauri export_bindings
-          git diff --exit-code src/bindings/tauri.ts
+          git diff --ignore-cr-at-eol --exit-code src/bindings/tauri.ts
 
       - name: Lint frontend
         run: npm run lint
@@ -85,8 +92,11 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Build .NET 8 lazer-realm-reader sidecar
-        run: dotnet build sidecars/lazer-realm-reader/lazer-realm-reader.csproj -c Release
+      - name: Publish .NET 8 lazer-realm-reader sidecar & prepare dist
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          dotnet publish sidecars/lazer-realm-reader/lazer-realm-reader.csproj -c Release -r win-x64
 
       - name: Run Rust workspace unit & integration tests
         run: cargo test --workspace --exclude e2e-tests

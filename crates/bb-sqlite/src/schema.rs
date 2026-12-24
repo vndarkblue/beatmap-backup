@@ -1,0 +1,326 @@
+use crate::error::SqliteError;
+use crate::normalize::register_normalize_function;
+use rusqlite::Connection;
+
+/// Current database schema version.
+pub const CURRENT_SCHEMA_VERSION: i32 = 4;
+
+/// Initializes SQLite database settings, registers scalar functions, and runs schema migrations.
+///
+/// # Errors
+/// Returns `SqliteError` on SQL initialization or migration failure.
+pub fn init_database(conn: &Connection) -> Result<(), SqliteError> {
+    // 1. Configure pragmas
+    conn.execute_batch(
+        r"
+        PRAGMA journal_mode = WAL;
+        PRAGMA foreign_keys = ON;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA temp_store = MEMORY;
+        ",
+    )?;
+
+    // 2. Register custom scalar functions
+    register_normalize_function(conn)?;
+
+    // 3. Ensure meta table exists
+    conn.execute_batch(
+        r"
+        CREATE TABLE IF NOT EXISTS meta (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        ",
+    )?;
+
+    // 4. Check current version and migrate
+    let current_version: i32 = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| {
+                let s: String = r.get(0)?;
+                Ok(s.parse::<i32>().unwrap_or(0))
+            },
+        )
+        .unwrap_or(0);
+
+    if current_version < CURRENT_SCHEMA_VERSION {
+        run_migrations(conn, current_version)?;
+    }
+
+    Ok(())
+}
+
+/// Retrieves a metadata value by key from the `meta` table.
+///
+/// # Errors
+/// Returns `SqliteError` if the query fails.
+pub fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>, SqliteError> {
+    match conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)) {
+        Ok(v) => Ok(Some(v)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(SqliteError::Rusqlite(e)),
+    }
+}
+
+/// Sets or updates a metadata key-value pair in the `meta` table.
+///
+/// # Errors
+/// Returns `SqliteError` if execution fails.
+pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<(), SqliteError> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![key, value],
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_migrations(conn: &Connection, current_version: i32) -> Result<(), SqliteError> {
+    if current_version < 1 {
+        conn.execute_batch(
+            r"
+            CREATE TABLE IF NOT EXISTS beatmapsets (
+                id                 INTEGER PRIMARY KEY,
+                title              TEXT NOT NULL DEFAULT '',
+                title_unicode      TEXT NOT NULL DEFAULT '',
+                artist             TEXT NOT NULL DEFAULT '',
+                artist_unicode     TEXT NOT NULL DEFAULT '',
+                creator            TEXT NOT NULL DEFAULT '',
+                source             TEXT NOT NULL DEFAULT '',
+                tags               TEXT NOT NULL DEFAULT '',
+                status             TEXT NOT NULL DEFAULT 'unranked',
+                bpm                REAL NOT NULL DEFAULT 0,
+                folder_name        TEXT NOT NULL DEFAULT '',
+                audio_filename     TEXT NOT NULL DEFAULT '',
+                background_file    TEXT NOT NULL DEFAULT '',
+                preview_time       INTEGER NOT NULL DEFAULT -1,
+                has_video          INTEGER NOT NULL DEFAULT 0,
+                has_storyboard     INTEGER NOT NULL DEFAULT 0,
+                last_updated       TEXT NOT NULL DEFAULT '',
+                added_at           INTEGER NOT NULL DEFAULT 0,
+                data_source        TEXT NOT NULL DEFAULT 'local_scan',
+                lazer_uuid         TEXT DEFAULT NULL,
+                search_text        TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS beatmaps (
+                md5                TEXT PRIMARY KEY,
+                id                 INTEGER NOT NULL DEFAULT 0,
+                beatmapset_id      INTEGER NOT NULL REFERENCES beatmapsets(id) ON DELETE CASCADE,
+                version            TEXT NOT NULL DEFAULT '',
+                mode               TEXT NOT NULL DEFAULT 'osu',
+                stars              REAL NOT NULL DEFAULT 0,
+                ar                 REAL NOT NULL DEFAULT 0,
+                cs                 REAL NOT NULL DEFAULT 0,
+                hp                 REAL NOT NULL DEFAULT 0,
+                od                 REAL NOT NULL DEFAULT 0,
+                bpm                REAL NOT NULL DEFAULT 0,
+                min_bpm            REAL NOT NULL DEFAULT 0,
+                max_bpm            REAL NOT NULL DEFAULT 0,
+                total_length       INTEGER NOT NULL DEFAULT 0,
+                hit_length         INTEGER NOT NULL DEFAULT 0,
+                circles            INTEGER NOT NULL DEFAULT 0,
+                sliders            INTEGER NOT NULL DEFAULT 0,
+                spinners           INTEGER NOT NULL DEFAULT 0,
+                max_combo          INTEGER DEFAULT NULL,
+                osu_filename       TEXT NOT NULL DEFAULT '',
+                status             TEXT NOT NULL DEFAULT 'unranked',
+                played             INTEGER NOT NULL DEFAULT 0,
+                last_played        INTEGER NOT NULL DEFAULT 0,
+                highest_grade      TEXT DEFAULT NULL,
+                data_source        TEXT NOT NULL DEFAULT 'local_scan'
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_beatmaps_set_id ON beatmaps(beatmapset_id);
+            CREATE INDEX IF NOT EXISTS idx_beatmaps_mode ON beatmaps(mode);
+            CREATE INDEX IF NOT EXISTS idx_beatmaps_status ON beatmaps(status);
+            CREATE INDEX IF NOT EXISTS idx_beatmaps_stars ON beatmaps(stars);
+            CREATE INDEX IF NOT EXISTS idx_beatmaps_bpm ON beatmaps(bpm);
+            CREATE INDEX IF NOT EXISTS idx_beatmaps_online_id ON beatmaps(id);
+            CREATE INDEX IF NOT EXISTS idx_beatmapsets_status ON beatmapsets(status);
+            CREATE INDEX IF NOT EXISTS idx_beatmapsets_artist ON beatmapsets(artist);
+            CREATE INDEX IF NOT EXISTS idx_beatmapsets_title ON beatmapsets(title);
+            ",
+        )?;
+    }
+
+    if current_version < 2 {
+        conn.execute_batch(
+            r"
+            CREATE TABLE IF NOT EXISTS collection_map_cache (
+                collection_name    TEXT NOT NULL,
+                collection_source  TEXT NOT NULL,
+                md5                TEXT NOT NULL,
+                PRIMARY KEY (collection_name, collection_source, md5)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_collection_cache_name
+                ON collection_map_cache(collection_name, collection_source);
+            CREATE INDEX IF NOT EXISTS idx_collection_cache_md5
+                ON collection_map_cache(md5);
+            ",
+        )?;
+    }
+
+    if current_version < 3 {
+        // Migration 3: Add standardized duration fields if missing
+        let has_total_duration: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('beatmaps') WHERE name = 'total_duration_ms'",
+                [],
+                |r| r.get::<_, i64>(0).map(|c| c > 0),
+            )
+            .unwrap_or(false);
+
+        if !has_total_duration {
+            conn.execute_batch(
+                r"
+                ALTER TABLE beatmaps ADD COLUMN total_duration_ms INTEGER DEFAULT NULL;
+                ALTER TABLE beatmaps ADD COLUMN playable_duration_ms INTEGER DEFAULT NULL;
+                ALTER TABLE beatmaps ADD COLUMN drain_duration_ms INTEGER DEFAULT NULL;
+                ",
+            )?;
+        }
+    }
+
+    if current_version < 4 {
+        conn.execute_batch(
+            r"
+            CREATE TABLE IF NOT EXISTS skins (
+                id             TEXT PRIMARY KEY,
+                name           TEXT NOT NULL,
+                creator        TEXT NOT NULL,
+                classification TEXT NOT NULL,
+                file_count     INTEGER NOT NULL,
+                total_bytes    INTEGER NOT NULL,
+                source_client  TEXT NOT NULL,
+                folder_name    TEXT
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_skins_name ON skins(name);
+            CREATE INDEX IF NOT EXISTS idx_skins_classification ON skins(classification);
+            CREATE INDEX IF NOT EXISTS idx_skins_source_client ON skins(source_client);
+
+            CREATE TABLE IF NOT EXISTS scores (
+                id                TEXT PRIMARY KEY,
+                beatmap_md5       TEXT NOT NULL,
+                beatmap_online_id INTEGER NOT NULL,
+                beatmap_set_id    INTEGER NOT NULL,
+                ruleset_id        INTEGER NOT NULL,
+                player_name       TEXT NOT NULL,
+                total_score       INTEGER NOT NULL,
+                max_combo         INTEGER NOT NULL,
+                accuracy          REAL NOT NULL,
+                rank              TEXT NOT NULL,
+                date              TEXT NOT NULL,
+                mods              INTEGER NOT NULL,
+                mods_json         TEXT,
+                replay_hash       TEXT NOT NULL,
+                file_path         TEXT,
+                is_lazer_score    INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_scores_beatmap_md5 ON scores(beatmap_md5);
+            CREATE INDEX IF NOT EXISTS idx_scores_replay_hash ON scores(replay_hash);
+            CREATE INDEX IF NOT EXISTS idx_scores_beatmap_set_id ON scores(beatmap_set_id);
+            CREATE INDEX IF NOT EXISTS idx_scores_player_name ON scores(player_name);
+
+            CREATE VIEW IF NOT EXISTS view_replay_dependencies AS
+            SELECT
+                s.id AS score_id,
+                s.beatmap_md5,
+                s.beatmap_online_id,
+                s.beatmap_set_id,
+                s.ruleset_id,
+                s.player_name,
+                s.total_score,
+                s.max_combo,
+                s.accuracy,
+                s.rank,
+                s.date,
+                s.mods,
+                s.mods_json,
+                s.replay_hash,
+                s.file_path,
+                s.is_lazer_score,
+                b.id AS local_beatmap_id,
+                b.beatmapset_id AS local_set_id,
+                b.version AS diff_name,
+                b.status AS local_status,
+                bs.title AS beatmap_title,
+                bs.artist AS beatmap_artist,
+                bs.creator AS beatmap_creator,
+                bs.folder_name AS set_folder_name,
+                CASE
+                    WHEN b.md5 IS NULL THEN 'orphaned_local'
+                    WHEN (
+                        b.version LIKE '%[%.%x%'
+                        OR b.version LIKE '%[%x]%'
+                        OR b.version LIKE '%[1.%'
+                        OR b.version LIKE '%[0.%'
+                        OR b.version LIKE '%[2.%'
+                        OR b.version LIKE '%bpm]%'
+                        OR b.version LIKE '%BPM]%'
+                        OR b.version LIKE '%[200bpm]%'
+                        OR b.version LIKE '%[1.2x%'
+                        OR b.version LIKE '%1.2x%'
+                        OR b.version LIKE '%200bpm%'
+                        OR LOWER(b.version) LIKE '%trainer%'
+                        OR LOWER(b.version) LIKE '%speed%'
+                        OR LOWER(b.version) LIKE '%pitch%'
+                    ) THEN 'trainer_diff'
+                    WHEN (
+                        LOWER(b.status) = 'locallymodified'
+                        OR b.status = '0'
+                        OR b.beatmapset_id <= 0
+                        OR s.beatmap_set_id <= 0
+                    ) THEN 'locally_edited'
+                    WHEN (
+                        b.beatmapset_id > 0
+                        AND b.id > 0
+                        AND LOWER(b.status) IN ('ranked', 'approved', 'qualified', 'loved', 'pending', 'graveyard')
+                    ) THEN 'clean_online'
+                    ELSE 'outdated_online'
+                END AS pin_reason
+            FROM scores s
+            LEFT JOIN beatmaps b ON s.beatmap_md5 = b.md5
+            LEFT JOIN beatmapsets bs ON b.beatmapset_id = bs.id;
+            ",
+        )?;
+    }
+
+    // Update version in meta table
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+        [CURRENT_SCHEMA_VERSION.to_string()],
+    )?;
+
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_init_database_schema_and_version() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_database(&conn).unwrap();
+
+        let version: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        assert_eq!(version, CURRENT_SCHEMA_VERSION.to_string());
+
+        // Test idempotency
+        init_database(&conn).unwrap();
+    }
+}

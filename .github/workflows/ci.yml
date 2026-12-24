@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - rewrite/rust
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-typecheck:
+    name: Static Analysis & IPC Contract Gate
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check Specta IPC bindings drift
+        shell: pwsh
+        run: |
+          cargo test --package beatmap-backup-tauri export_bindings
+          git diff --exit-code src/bindings/tauri.ts
+
+      - name: Lint frontend
+        run: npm run lint
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+  test-suite:
+    name: Multi-Layer Test Execution
+    runs-on: windows-latest
+    needs: lint-and-typecheck
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build .NET 8 lazer-realm-reader sidecar
+        run: dotnet build sidecars/lazer-realm-reader/lazer-realm-reader.csproj -c Release
+
+      - name: Run Rust workspace unit & integration tests
+        run: cargo test --workspace --exclude e2e-tests
+
+      - name: Run 4-tier E2E tests
+        run: cargo test --package e2e-tests
+
+      - name: Run frontend Vitest & i18n parity tests
+        run: npm run test:unit

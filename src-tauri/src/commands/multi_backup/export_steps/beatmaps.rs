@@ -1,0 +1,366 @@
+use super::MultiBackupContext;
+use crate::commands::backup::{
+    append_collection_where_clause, append_source_where_clause, mode_str_to_u8,
+};
+use crate::error::IntoIpcError;
+use crate::events::MultiBackupProgressPayload;
+use bb_core::error::{ErrorCode, IpcError};
+use bb_core::models::backup::{
+    BackupObjectKind, BackupSkippedItem, BbakBeatmapItem, BbakSetItemV3, ClientSourceType,
+};
+use bb_fs::packaging::package_beatmap_osz;
+use bb_fs::BundleAssetCategory;
+use bb_osu_db::lazer_export::export_lazer_beatmapset_osz_to_path;
+use bb_osu_db::lazer_realm::{resolve_lazer_storage_dir, SidecarRealmReader};
+use bb_osu_db::LazerDatabaseReader;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+struct BackupSetRow {
+    id: i64,
+    title: String,
+    artist: String,
+    creator: String,
+    folder_name: String,
+    lazer_uuid: Option<String>,
+    data_source: String,
+}
+
+fn build_osz_raw_name(id: i64, artist: &str, title: &str) -> String {
+    let display_title = if title.is_empty() {
+        "Unknown Title"
+    } else {
+        title
+    };
+    let display_artist = if artist.is_empty() {
+        "Unknown Artist"
+    } else {
+        artist
+    };
+    if id > 0 {
+        format!("{id} {display_artist} - {display_title}.osz")
+    } else {
+        format!("local {display_artist} - {display_title}.osz")
+    }
+}
+
+fn enrich_missing_selected_sets_from_queue(ctx: &mut MultiBackupContext<'_>) {
+    let Some(ref requested_ids) = ctx.request.selected_set_ids else {
+        return;
+    };
+    let found_ids: HashSet<i32> = ctx.manifest_sets.iter().map(|s| s.id).collect();
+    for &req_id in requested_ids {
+        if req_id <= 0 {
+            continue;
+        }
+        let Ok(id_i32) = i32::try_from(req_id) else {
+            continue;
+        };
+        if id_i32 > 0 && !found_ids.contains(&id_i32) {
+            let q_item = ctx.queue_items.iter().find(|q| q.beatmapset_id == req_id);
+            ctx.manifest_sets.push(BbakSetItemV3 {
+                id: id_i32,
+                artist: q_item.map_or_else(String::new, |q| q.artist.clone()),
+                title: q_item.map_or_else(String::new, |q| q.title.clone()),
+                creator: q_item.map_or_else(String::new, |q| q.creator.clone()),
+                folder_name: None,
+                bundled_osz_file: None,
+                beatmaps: Vec::new(),
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+pub(in crate::commands::multi_backup) fn export_beatmaps_step(
+    ctx: &mut MultiBackupContext<'_>,
+) -> Result<(), IpcError> {
+    let mut bm_where = Vec::new();
+    let mut bm_params: Vec<rusqlite::types::Value> = Vec::new();
+
+    let (stable_opt, lazer_opt) = match ctx.request.source_client {
+        ClientSourceType::Stable => (Some(true), Some(false)),
+        ClientSourceType::Lazer => (Some(false), Some(true)),
+        ClientSourceType::Hybrid => (Some(true), Some(true)),
+    };
+
+    let mut query_sets = append_source_where_clause(stable_opt, lazer_opt, &mut bm_where);
+
+    if let Some(ref ids) = ctx.request.selected_set_ids {
+        if ids.is_empty() {
+            query_sets = false;
+        } else {
+            let placeholders = vec!["?"; ids.len()].join(", ");
+            bm_where.push(format!("s.id IN ({placeholders})"));
+            for id in ids {
+                bm_params.push(rusqlite::types::Value::Integer(*id));
+            }
+        }
+    }
+
+    if let Some(ref keys) = ctx.request.selected_collection_keys {
+        if !append_collection_where_clause(keys, &mut bm_where, &mut bm_params) {
+            query_sets = false;
+        }
+    }
+
+    let package_local = ctx.request.backup_local_beatmaps && ctx.partial_root.is_some();
+
+    let (lazer_resolved_dir, lazer_sets_by_uuid): (Option<PathBuf>, HashMap<String, _>) =
+        if package_local
+            && (ctx.request.source_client == ClientSourceType::Lazer
+                || ctx.request.source_client == ClientSourceType::Hybrid)
+        {
+            if let Some(ref dir) = ctx.settings.osu_lazer_dir {
+                let resolved = resolve_lazer_storage_dir(Path::new(dir));
+                let realm_path = resolved.join("client.realm");
+                if !realm_path.is_file() {
+                    return Err(IpcError::new(
+                        ErrorCode::FileNotFound,
+                        format!(
+                            "osu!lazer client.realm not found at {}",
+                            realm_path.display()
+                        ),
+                    ));
+                }
+                let sidecar = SidecarRealmReader::new(&realm_path);
+                let sets = sidecar.read_beatmapsets().map_err(|e| e.into_ipc_error())?;
+                (
+                    Some(resolved),
+                    sets.into_iter().map(|s| (s.id.clone(), s)).collect(),
+                )
+            } else if ctx.request.source_client == ClientSourceType::Lazer {
+                return Err(IpcError::new(
+                    ErrorCode::FileNotFound,
+                    "osu!lazer directory is not configured".to_string(),
+                ));
+            } else {
+                (None, HashMap::new())
+            }
+        } else {
+            (None, HashMap::new())
+        };
+
+    if query_sets {
+        let where_sql = if bm_where.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", bm_where.join(" AND "))
+        };
+        let sql = format!(
+            "SELECT s.id, s.title, s.artist, s.creator, s.folder_name, s.lazer_uuid, s.data_source FROM beatmapsets s {where_sql} ORDER BY s.id ASC"
+        );
+
+        let set_rows: Vec<BackupSetRow> = {
+            let mut stmt = ctx
+                .conn
+                .prepare(&sql)
+                .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(bm_params.iter()), |r| {
+                    Ok(BackupSetRow {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        artist: r.get(2)?,
+                        creator: r.get(3)?,
+                        folder_name: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                        lazer_uuid: r.get::<_, Option<String>>(5)?,
+                        data_source: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                    })
+                })
+                .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?
+                .filter_map(Result::ok)
+                .collect();
+            rows
+        };
+
+        let total_sets = set_rows.len();
+        for (idx, row) in set_rows.into_iter().enumerate() {
+            ctx.check_cancelled()?;
+
+            let id = row.id;
+            let title = row.title;
+            let artist = row.artist;
+            let creator = row.creator;
+            let folder_name = row.folder_name;
+            let lazer_uuid = row.lazer_uuid;
+            let data_source = row.data_source;
+
+            let beatmaps: Vec<BbakBeatmapItem> = {
+                let mut bm_stmt = ctx
+                    .conn
+                    .prepare(
+                        "SELECT md5, version, mode, id, stars FROM beatmaps WHERE beatmapset_id = ? ORDER BY stars ASC",
+                    )
+                    .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+                let bm_rows = bm_stmt
+                    .query_map([id], |r| {
+                        let md5: String = r.get(0)?;
+                        let version: String = r.get(1)?;
+                        let mode_str: String = r.get(2)?;
+                        let bm_id: i64 = r.get(3)?;
+                        let stars: f64 = r.get(4)?;
+                        Ok(BbakBeatmapItem {
+                            md5,
+                            diff_name: version,
+                            mode: mode_str_to_u8(&mode_str),
+                            online_id: i32::try_from(bm_id).unwrap_or(0),
+                            star_rating: stars,
+                        })
+                    })
+                    .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+                bm_rows.filter_map(Result::ok).collect()
+            };
+
+            let is_offline_beatmap = id <= 0 || beatmaps.iter().any(|b| b.online_id <= 0);
+            let mut bundled_osz_file = None;
+
+            if package_local && is_offline_beatmap {
+                let Some(partial_root) = ctx.partial_root else {
+                    continue;
+                };
+                let is_stable_source = data_source == "osu_db" || data_source == "local_scan";
+                let item_source = if is_stable_source {
+                    ClientSourceType::Stable
+                } else {
+                    ClientSourceType::Lazer
+                };
+
+                let raw_name = build_osz_raw_name(id, &artist, &title);
+                let mut exported_local = false;
+                let mut skip_reason: Option<String> = None;
+
+                if is_stable_source && !folder_name.is_empty() {
+                    if let Some(ref stable_dir) = ctx.settings.osu_stable_dir {
+                        let src_folder = PathBuf::from(stable_dir).join("Songs").join(&folder_name);
+                        if src_folder.is_dir() {
+                            let (osz_dest, manifest_rel) = ctx
+                                .allocator
+                                .allocate(
+                                    partial_root,
+                                    BundleAssetCategory::Beatmaps,
+                                    ClientSourceType::Stable,
+                                    &raw_name,
+                                )
+                                .map_err(|e| e.into_ipc_error())?;
+                            if let Some(parent) = osz_dest.parent() {
+                                std::fs::create_dir_all(parent).map_err(|e| {
+                                    IpcError::new(ErrorCode::IoError, e.to_string())
+                                })?;
+                            }
+                            match package_beatmap_osz(&src_folder, &osz_dest) {
+                                Ok(()) => {
+                                    if let Ok(meta) = osz_dest.metadata() {
+                                        ctx.total_archive_bytes += meta.len();
+                                        bundled_osz_file = Some(manifest_rel);
+                                        ctx.packaged_set_ids.insert(id);
+                                        exported_local = true;
+                                    }
+                                }
+                                Err(err) => {
+                                    skip_reason = Some(format!("Failed to package .osz: {err}"));
+                                }
+                            }
+                        } else {
+                            skip_reason = Some(format!(
+                                "Beatmap folder not found on disk: {}",
+                                src_folder.display()
+                            ));
+                        }
+                    } else {
+                        skip_reason = Some("osu!stable directory is not configured".to_string());
+                    }
+                } else if is_stable_source {
+                    skip_reason =
+                        Some("Missing folder name metadata for local beatmapset".to_string());
+                }
+
+                if !exported_local {
+                    if let (Some(uuid), Some(ref lazer_root)) =
+                        (lazer_uuid.as_deref(), lazer_resolved_dir.as_ref())
+                    {
+                        if let Some(lset) = lazer_sets_by_uuid.get(uuid) {
+                            let (osz_dest, manifest_rel) = ctx
+                                .allocator
+                                .allocate(
+                                    partial_root,
+                                    BundleAssetCategory::Beatmaps,
+                                    ClientSourceType::Lazer,
+                                    &raw_name,
+                                )
+                                .map_err(|e| e.into_ipc_error())?;
+                            match export_lazer_beatmapset_osz_to_path(lazer_root, lset, &osz_dest) {
+                                Ok(written_path) => {
+                                    if let Ok(meta) = written_path.metadata() {
+                                        ctx.total_archive_bytes += meta.len();
+                                        bundled_osz_file = Some(manifest_rel);
+                                        ctx.packaged_set_ids.insert(id);
+                                        exported_local = true;
+                                        skip_reason = None;
+                                    }
+                                }
+                                Err(err) => {
+                                    skip_reason =
+                                        Some(format!("Failed to export Lazer .osz: {err}"));
+                                }
+                            }
+                        } else if skip_reason.is_none() {
+                            skip_reason = Some(format!("Lazer beatmapset UUID not found: {uuid}"));
+                        }
+                    }
+                }
+
+                if !exported_local {
+                    let display_name = format!("{artist} - {title}");
+                    ctx.warnings.push(BackupSkippedItem {
+                        kind: BackupObjectKind::BeatmapSet,
+                        source: item_source,
+                        display_name: if display_name.trim() == "-" {
+                            format!("BeatmapSet #{id}")
+                        } else {
+                            display_name
+                        },
+                        reason: skip_reason
+                            .unwrap_or_else(|| "Beatmap assets not found on disk".to_string()),
+                    });
+                }
+            }
+
+            let should_include_in_manifest =
+                bundled_osz_file.is_some() || (ctx.request.backup_online_ids && id > 0);
+
+            if should_include_in_manifest {
+                ctx.total_beatmaps += beatmaps.len();
+                ctx.manifest_sets.push(BbakSetItemV3 {
+                    id: i32::try_from(id).unwrap_or(0),
+                    artist,
+                    title,
+                    creator,
+                    folder_name: if folder_name.is_empty() {
+                        None
+                    } else {
+                        Some(folder_name)
+                    },
+                    bundled_osz_file,
+                    beatmaps,
+                });
+            }
+
+            if idx % 10 == 0 || idx + 1 == total_sets {
+                ctx.emit_progress_and_check_cancel(MultiBackupProgressPayload {
+                    stage: "beatmaps".to_string(),
+                    current: idx + 1,
+                    total: total_sets,
+                    item_name: format!("BeatmapSet {}/{}", idx + 1, total_sets),
+                    bytes_written: ctx.total_archive_bytes,
+                })?;
+            }
+        }
+    }
+
+    if ctx.request.backup_online_ids {
+        enrich_missing_selected_sets_from_queue(ctx);
+    }
+
+    Ok(())
+}

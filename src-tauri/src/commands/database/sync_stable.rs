@@ -1,0 +1,185 @@
+use super::dirty_tracker::record_client_sync_fingerprint;
+use super::stats::count_dir_entries_matching;
+use crate::error::IntoIpcError;
+use crate::state::AppState;
+use bb_core::error::{ErrorCode, IpcError};
+use bb_core::models::backup::ClientSourceType;
+use bb_core::models::beatmap::{
+    BeatmapRecord, BeatmapSetRecord, BeatmapSource, GameMode, SyncSummary,
+};
+use bb_core::models::settings::AppSettings;
+use bb_core::status::status_from_stable_byte;
+use bb_fs::process::ensure_osu_client_not_running;
+use bb_osu_db::collection_db::read_stable_collections;
+use bb_osu_db::scores_db::read_stable_scores_db;
+use bb_osu_db::stable_db::read_stable_db;
+use bb_sqlite::{set_meta, sync_collection_cache, upsert_beatmapsets};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use tauri::State;
+
+/// Synchronizes osu!stable (`osu!.db`, `collection.db`, `scores.db` counts) into `conn`
+/// and records the latest on-disk source fingerprint (`FR-05`).
+/// Caller must ensure osu!stable is not running.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn sync_stable_into_connection(
+    conn: &mut rusqlite::Connection,
+    dir_path: &Path,
+) -> Result<SyncSummary, IpcError> {
+    let db_file = dir_path.join("osu!.db");
+    if !db_file.exists() {
+        return Err(IpcError::new(
+            ErrorCode::FileNotFound,
+            "osu!.db file not found in specified directory",
+        ));
+    }
+
+    let stable_db = read_stable_db(&db_file, false).map_err(|e| e.into_ipc_error())?;
+
+    let mut sets_map: HashMap<i32, BeatmapSetRecord> = HashMap::new();
+    let mut maps: Vec<BeatmapRecord> = Vec::new();
+
+    for b in stable_db.beatmaps {
+        let status = status_from_stable_byte(b.submission_status);
+        let set_id = i64::from(b.mapset_id);
+
+        sets_map
+            .entry(b.mapset_id)
+            .or_insert_with(|| BeatmapSetRecord {
+                id: set_id,
+                title: b.title_roman.clone(),
+                title_unicode: b.title_unicode.clone(),
+                artist: b.artist_roman.clone(),
+                artist_unicode: b.artist_unicode.clone(),
+                creator: b.creator.clone(),
+                source: b.source.clone(),
+                tags: b.tags.clone(),
+                status,
+                bpm: b.bpm_stats.main_bpm,
+                folder_name: b.folder_name.clone(),
+                audio_filename: b.audio_file_name.clone(),
+                background_file: String::new(),
+                preview_time: i64::from(b.preview_time_ms),
+                has_video: !b.disable_video,
+                has_storyboard: !b.disable_storyboard,
+                last_updated: String::new(),
+                added_at: 0,
+                data_source: BeatmapSource::OsuDb,
+                lazer_uuid: None,
+                search_text: String::new(),
+            });
+
+        maps.push(BeatmapRecord {
+            md5: b.md5.clone(),
+            id: i64::from(b.map_id),
+            beatmapset_id: set_id,
+            version: b.diff_name.clone(),
+            mode: GameMode::from_u8(b.play_mode),
+            stars: b.star_rating,
+            ar: f64::from(b.ar),
+            cs: f64::from(b.cs),
+            hp: f64::from(b.hp),
+            od: f64::from(b.od),
+            bpm: b.bpm_stats.main_bpm,
+            min_bpm: b.bpm_stats.min_bpm,
+            max_bpm: b.bpm_stats.max_bpm,
+            total_length: i64::from(b.total_time_ms / 1000),
+            hit_length: i64::from(b.drain_time_sec),
+            total_duration_ms: Some(i64::from(b.total_time_ms)),
+            playable_duration_ms: None,
+            drain_duration_ms: Some(i64::from(b.drain_time_sec * 1000)),
+            circles: i32::from(b.circles),
+            sliders: i32::from(b.sliders),
+            spinners: i32::from(b.spinners),
+            max_combo: None,
+            osu_filename: b.osu_file_name.clone(),
+            status,
+            played: !b.unplayed,
+            last_played: b.last_played,
+            highest_grade: None,
+            data_source: BeatmapSource::OsuDb,
+        });
+    }
+
+    let sets: Vec<BeatmapSetRecord> = sets_map.into_values().collect();
+    let sets_count = sets.len();
+    let maps_count = maps.len();
+
+    let upsert_res = upsert_beatmapsets(conn, &sets, &maps).map_err(|e| e.into_ipc_error())?;
+
+    let mut collections_synced = 0;
+    let coll_file = dir_path.join("collection.db");
+    if coll_file.exists() {
+        if let Ok(coll_db) = read_stable_collections(&coll_file, false) {
+            for c in coll_db.collections {
+                let _ = sync_collection_cache(conn, &c.name, "stable", &c.beatmap_md5s);
+                collections_synced += 1;
+            }
+        }
+    }
+
+    let colls_count = collections_synced;
+    let skins_count = count_dir_entries_matching(dir_path.join("Skins"), false, None);
+    let replays_count =
+        count_dir_entries_matching(dir_path.join("Data").join("r"), true, Some("osr"));
+    let scores_count = read_stable_scores_db(dir_path.join("scores.db"), false)
+        .map_or(0, |db| db.total_scores_count());
+
+    let now_str = chrono::Utc::now().to_rfc3339();
+    let _ = set_meta(conn, "stable_beatmap_count", &maps_count.to_string());
+    let _ = set_meta(conn, "stable_beatmapset_count", &sets_count.to_string());
+    let _ = set_meta(conn, "stable_skin_count", &skins_count.to_string());
+    let _ = set_meta(conn, "stable_score_count", &scores_count.to_string());
+    let _ = set_meta(conn, "stable_replay_count", &replays_count.to_string());
+    let _ = set_meta(conn, "stable_collection_count", &colls_count.to_string());
+    let _ = set_meta(conn, "stable_last_sync_time", &now_str);
+    let _ = set_meta(conn, "last_sync_time", &now_str);
+
+    let fp_settings = AppSettings {
+        osu_stable_dir: Some(dir_path.to_string_lossy().to_string()),
+        ..AppSettings::default()
+    };
+    record_client_sync_fingerprint(conn, ClientSourceType::Stable, &fp_settings)?;
+
+    Ok(SyncSummary {
+        sets_inserted: upsert_res.sets_inserted,
+        sets_updated: upsert_res.sets_updated,
+        beatmaps_inserted: upsert_res.beatmaps_inserted,
+        beatmaps_updated: upsert_res.beatmaps_updated,
+        collections_synced,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_osu_db(
+    state: State<'_, AppState>,
+    osu_dir: String,
+) -> Result<SyncSummary, IpcError> {
+    let dir_path = PathBuf::from(&osu_dir);
+    if !dir_path.exists() {
+        return Err(IpcError::new(
+            ErrorCode::FileNotFound,
+            format!("osu!stable directory not found: {osu_dir}"),
+        ));
+    }
+
+    ensure_osu_client_not_running(ClientSourceType::Stable, Some(&dir_path), None)
+        .map_err(|e| e.into_ipc_error())?;
+
+    let _lock = state.sync_lock.try_lock().map_err(|_| {
+        IpcError::new(
+            ErrorCode::InternalError,
+            "Another database sync is already in progress.",
+        )
+    })?;
+
+    let db_conn = state.db_conn.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db_conn.lock();
+        sync_stable_into_connection(&mut conn, &dir_path)
+    })
+    .await
+    .map_err(|e| IpcError::new(ErrorCode::InternalError, e.to_string()))?
+}

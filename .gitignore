@@ -1,0 +1,112 @@
+# ==============================================================================
+# Rust / Cargo
+# ==============================================================================
+target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# ==============================================================================
+# Tauri v2
+# ==============================================================================
+src-tauri/target/
+src-tauri/WixTools/
+*.msi
+*.exe
+*.dmg
+*.deb
+*.rpm
+*.AppImage
+*.sig
+*.tar.gz
+
+# ==============================================================================
+# .NET / C# Sidecars (lazer-realm-reader)
+# ==============================================================================
+**/bin/
+**/obj/
+.vs/
+*.suo
+*.user
+*.userosv
+*.sln.docstates
+*.ntvs*
+*.njsproj
+*.sln
+
+# ==============================================================================
+# Node / Frontend (Vue 3 + Vite + TypeScript)
+# ==============================================================================
+node_modules/
+dist/
+dist-ssr/
+out/
+.vite/
+*.local
+.eslintcache
+*.tsbuildinfo
+
+# Package manager logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ==============================================================================
+# Environment & Secrets
+# ==============================================================================
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# ==============================================================================
+# Application Runtime & Portable Mode Local State
+# ==============================================================================
+logs/
+*.log
+*.tmp
+*.tmp.*
+*.bak
+settings.json
+download-queue-state.json
+download-queue.json
+*.bbak
+*.osz
+*.osr
+*.osk
+*.db
+*.db-wal
+*.db-shm
+*.realm
+*.realm.lock
+*.realm.note
+*.realm.management/
+*.partial/
+
+# Test coverage & local agent/spec workspace
+coverage/
+scratch/
+.agents/
+.codegraph/
+AGENTS.md
+specs/
+
+# ==============================================================================
+# IDE / Editors
+# ==============================================================================
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.sw?
+*.patch
+
+# ==============================================================================
+# Operating System
+# ==============================================================================
+Thumbs.db
+[Dd]esktop.ini
+.DS_Store
+$RECYCLE.BIN/

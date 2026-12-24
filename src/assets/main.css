@@ -1,0 +1,564 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.theme-dark, .theme-dark *));
+
+@layer base {
+  html {
+    font-size: 16px;
+  }
+
+  @media (min-width: 1440px) {
+    html {
+      font-size: 17px;
+    }
+  }
+
+  @media (min-width: 1800px) {
+    html {
+      font-size: 18px;
+    }
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+}
+
+@font-face {
+  font-family: 'osu-extra';
+  src: url('./fonts/extra.woff2') format('woff2');
+  font-weight: normal;
+  font-style: normal;
+  font-display: block;
+}
+
+.mode-icon,
+[class*='text-'].mode-icon,
+[class*='text-'] .mode-icon {
+  font-family: 'osu-extra' !important;
+  font-style: normal;
+  line-height: 1;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+:root,
+html.theme-light {
+  /* Semantic Design Tokens */
+  --bg-canvas: #f3f5f8;
+  --bg-shell: #eaeef4;
+  --bg-titlebar: #eaeef4;
+  --bg-surface: #ffffff;
+  --bg-surface-muted: #f4f6f9;
+  --bg-surface-elevated: #ffffff;
+  --bg-surface-hover: rgba(15, 23, 42, 0.05);
+
+  --text-foreground: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+
+  --border-default: rgba(15, 23, 42, 0.12);
+  --border-subtle: rgba(15, 23, 42, 0.07);
+  --border-strong: rgba(15, 23, 42, 0.20);
+
+  --accent-pink: #db2777;
+  --accent-pink-hover: #be185d;
+  --accent-pink-soft: rgba(219, 39, 119, 0.12);
+
+  --accent-cyan: #0284c7;
+  --accent-cyan-soft: rgba(2, 132, 199, 0.12);
+
+  --accent-green: #059669;
+  --accent-green-soft: rgba(5, 150, 105, 0.12);
+
+  --accent-stable: hsla(45, 92%, 40%, 0.9);
+  --accent-stable-soft: hsla(45, 100%, 50%, 0.14);
+
+  --status-warning: #d97706;
+  --status-warning-soft: rgba(217, 119, 6, 0.12);
+
+  --status-danger: #dc2626;
+  --status-danger-soft: rgba(220, 38, 38, 0.12);
+
+  /* Legacy alias compatibility during Vuetify -> Reka UI migration */
+  --card-bg-color: var(--bg-surface);
+  --card-border-color: var(--border-default);
+  --main-bg-color: var(--bg-canvas);
+  --titlebar-bg-color: var(--bg-titlebar);
+  --sidebar-bg-color: var(--bg-shell);
+  --main-text-color: var(--text-foreground);
+  --text-muted-color: var(--text-muted);
+  --scrollbar-thumb-color: rgba(0, 0, 0, 0.28);
+  --scrollbar-thumb-hover-color: rgba(0, 0, 0, 0.5);
+  --scrollbar-thumb-active-color: rgba(0, 0, 0, 0.68);
+  --scrollbar-track-hover-bg: rgba(0, 0, 0, 0.04);
+}
+
+html.theme-dark {
+  /* Semantic Design Tokens */
+  --bg-canvas: #0d0f13;
+  --bg-shell: #111318;
+  --bg-titlebar: #111318;
+  --bg-surface: #151820;
+  --bg-surface-muted: #101218;
+  --bg-surface-elevated: #1c202a;
+  --bg-surface-hover: rgba(255, 255, 255, 0.055);
+
+  --text-foreground: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  --border-default: rgba(255, 255, 255, 0.085);
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --border-strong: rgba(255, 255, 255, 0.16);
+
+  --accent-pink: #ff66aa;
+  --accent-pink-hover: #ff80b8;
+  --accent-pink-soft: rgba(255, 102, 170, 0.14);
+
+  --accent-cyan: #38bdf8;
+  --accent-cyan-soft: rgba(56, 189, 248, 0.14);
+
+  --accent-green: #34d399;
+  --accent-green-soft: rgba(52, 211, 153, 0.14);
+
+  --accent-stable: hsla(45, 100%, 70%, 0.8);
+  --accent-stable-soft: hsla(45, 100%, 70%, 0.14);
+
+  --status-warning: #fbbf24;
+  --status-warning-soft: rgba(251, 191, 36, 0.14);
+
+  --status-danger: #f87171;
+  --status-danger-soft: rgba(248, 113, 113, 0.14);
+
+  /* Legacy alias compatibility during Vuetify -> Reka UI migration */
+  --card-bg-color: var(--bg-surface);
+  --card-border-color: var(--border-default);
+  --main-bg-color: var(--bg-canvas);
+  --titlebar-bg-color: var(--bg-titlebar);
+  --sidebar-bg-color: var(--bg-shell);
+  --main-text-color: var(--text-foreground);
+  --text-muted-color: var(--text-muted);
+  --scrollbar-thumb-color: rgba(255, 255, 255, 0.35);
+  --scrollbar-thumb-hover-color: rgba(255, 255, 255, 0.55);
+  --scrollbar-thumb-active-color: rgba(255, 255, 255, 0.75);
+  --scrollbar-track-hover-bg: rgba(255, 255, 255, 0.04);
+}
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-shell: var(--bg-shell);
+  --color-titlebar: var(--bg-titlebar);
+  --color-panel: var(--bg-surface);
+  --color-panel-muted: var(--bg-surface-muted);
+  --color-panel-elevated: var(--bg-surface-elevated);
+  --color-panel-hover: var(--bg-surface-hover);
+  --color-surface: var(--bg-surface);
+  --color-surface-muted: var(--bg-surface-muted);
+  --color-surface-elevated: var(--bg-surface-elevated);
+  --color-surface-hover: var(--bg-surface-hover);
+
+  --color-ink: var(--text-foreground);
+  --color-ink-2: var(--text-secondary);
+  --color-ink-muted: var(--text-muted);
+  --color-foreground: var(--text-foreground);
+  --color-secondary: var(--text-secondary);
+  --color-muted: var(--text-muted);
+
+  --color-border: var(--border-default);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+
+  --color-accent-pink: var(--accent-pink);
+  --color-accent-pink-hover: var(--accent-pink-hover);
+  --color-accent-pink-soft: var(--accent-pink-soft);
+
+  --color-accent-cyan: var(--accent-cyan);
+  --color-accent-cyan-soft: var(--accent-cyan-soft);
+
+  --color-accent-green: var(--accent-green);
+  --color-accent-green-soft: var(--accent-green-soft);
+
+  --color-accent-stable: var(--accent-stable);
+  --color-accent-stable-soft: var(--accent-stable-soft);
+
+  --color-warning: var(--status-warning);
+  --color-warning-soft: var(--status-warning-soft);
+
+  --color-danger: var(--status-danger);
+  --color-danger-soft: var(--status-danger-soft);
+
+  --font-sans: var(--font-family);
+  --font-table: var(--font-results-table);
+  --font-mono: 'Cascadia Mono', 'JetBrains Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
+}
+
+/* Disable CSS transitions during theme switching so all elements update simultaneously
+   without any cascading or staggered color delays */
+html.disable-theme-transitions,
+html.disable-theme-transitions *,
+html.disable-theme-transitions *::before,
+html.disable-theme-transitions *::after {
+  transition: none !important;
+}
+
+/* View Transitions API: Circular reveal base configuration */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 0.01ms !important;
+    clip-path: none !important;
+  }
+
+  ::view-transition-group(theme-toggle-icon),
+  ::view-transition-old(theme-toggle-icon),
+  ::view-transition-new(theme-toggle-icon) {
+    animation: none !important;
+  }
+}
+
+/* View Transitions API: Theme toggle icon transition */
+::view-transition-group(theme-toggle-icon) {
+  z-index: 10000;
+}
+
+::view-transition-old(theme-toggle-icon),
+::view-transition-new(theme-toggle-icon) {
+  animation-duration: 380ms;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  transform-origin: center center;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(theme-toggle-icon) {
+  animation-name: theme-icon-rotate-out;
+}
+
+::view-transition-new(theme-toggle-icon) {
+  animation-name: theme-icon-rotate-in;
+}
+
+@keyframes theme-icon-rotate-out {
+  0% {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(90deg) scale(0.2);
+    opacity: 0;
+  }
+}
+
+@keyframes theme-icon-rotate-in {
+  0% {
+    transform: rotate(-90deg) scale(0.2);
+    opacity: 0;
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+:root {
+  /* Font variables: crisp precision desktop stacks */
+  --font-default:
+    'Torus Notched', 'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui,
+    -apple-system, sans-serif;
+  --font-default-vi:
+    'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system,
+    sans-serif;
+  --font-default-ja:
+    'Inter Variable', 'Inter', 'Noto Sans JP Variable', 'Noto Sans JP', 'Yu Gothic UI', Meiryo,
+    sans-serif;
+
+  /* Fixed font stack for Results table: stays identical across all app languages and cleanly renders full Unicode */
+  --font-results-table:
+    'Inter Variable', 'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto,
+    'Helvetica Neue', Arial, 'Noto Sans JP Variable', 'Noto Sans JP', 'Yu Gothic UI',
+    'Microsoft YaHei', 'PingFang SC', sans-serif;
+
+  --font-family: var(--font-default);
+
+  font-family: var(--font-family);
+  line-height: 1.5;
+  font-weight: 400;
+
+  color-scheme: light dark;
+
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:root[lang='vi'],
+html[lang='vi'],
+body[lang='vi'],
+[lang='vi'] {
+  --font-family: var(--font-default-vi) !important;
+}
+
+:root[lang='ja'],
+html[lang='ja'],
+body[lang='ja'],
+[lang='ja'] {
+  --font-family: var(--font-default-ja) !important;
+}
+
+/* Universal typography without breaking .font-mono or .mode-icon */
+html,
+body,
+#app {
+  font-family: var(--font-family);
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+.font-mono,
+code,
+pre,
+kbd {
+  font-family: var(--font-mono) !important;
+}
+
+/* Ensure osu mode icons are never overridden by text typography */
+.mode-icon,
+[class*='text-'].mode-icon,
+[class*='text-'] .mode-icon {
+  font-family: 'osu-extra' !important;
+}
+
+/* Fixed typography for Beatmap Filter Results Table */
+.results-table,
+.results-table th,
+.results-table td {
+  font-family: var(--font-results-table);
+}
+
+.results-table .mode-icon {
+  font-family: 'osu-extra' !important;
+}
+
+.results-table .font-mono,
+.results-table code {
+  font-family: var(--font-mono) !important;
+}
+
+@layer base {
+  a {
+    font-weight: 500;
+    color: inherit;
+    text-decoration: inherit;
+  }
+}
+
+/* ==========================================================================
+   Desktop UX Text Selection Architecture (Native Desktop Experience)
+   ========================================================================== */
+
+/* 1. Base App Level: Disable accidental text selection on UI chrome and controls */
+html,
+body,
+#app {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 2. UI Controls & Interactive Shell (Explicit Non-Select) */
+.app-titlebar,
+.app-sidebar,
+.mode-icon {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+/* 3. Text Inputs & Editable Fields: Always full text selection & cursor manipulation */
+input,
+textarea,
+[contenteditable="true"] {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+
+/* 4. Selectable Data & Informational Content Zones */
+.selectable,
+.user-select-text,
+.results-table tbody td,
+.active-downloads-table tbody td,
+.diagnostic-log-box,
+.release-notes-box,
+.release-notes-content,
+code,
+pre,
+.font-family-mono,
+.text-selectable {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+    width: 100%;
+    min-width: 320px;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--bg-canvas);
+    color: var(--text-foreground);
+  }
+}
+
+.settings-card {
+  background: var(--bg-surface);
+}
+
+.main-white,
+.container-white {
+  background: var(--bg-canvas) !important;
+}
+
+/* Common view styles (layered cleanly so Tailwind utilities win when present) */
+@layer components {
+  .view-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    padding-top: 24px;
+    padding-bottom: 0;
+    min-height: 100%;
+  }
+
+  .view-card {
+    width: 100%;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    border-radius: 0.625rem;
+  }
+
+  .view-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+
+  .view-field {
+    min-width: 200px;
+  }
+
+  .mirrors-column {
+    min-width: 190px;
+  }
+}
+
+/* Striped Animation for progress bars */
+@keyframes arcadeStripes {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 30px 0;
+  }
+}
+
+@keyframes progressIndeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.striped-progress-fill.is-paused {
+  animation-play-state: paused !important;
+}
+
+.striped-progress-fill {
+  background-color: var(--accent-pink);
+  background-image: linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.22) 25%,
+    transparent 25%,
+    transparent 50%,
+    rgba(255, 255, 255, 0.22) 50%,
+    rgba(255, 255, 255, 0.22) 75%,
+    transparent 75%,
+    transparent
+  );
+  background-size: 24px 24px;
+  animation: arcadeStripes 1s linear infinite;
+}
+
+.progress-indeterminate-bar {
+  animation: progressIndeterminate 1.35s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .striped-progress-fill {
+    animation: none !important;
+  }
+
+  .progress-indeterminate-bar {
+    animation: none !important;
+    transform: translateX(0);
+    width: 100%;
+    opacity: 0.65;
+  }
+}
+
+.text-success {
+  color: var(--accent-green);
+}
+.text-error {
+  color: var(--status-danger);
+}
+.text-warning {
+  color: var(--status-warning);
+}
+.text-medium-emphasis {
+  color: var(--text-muted);
+}
+
+/* Fallback native scrollbar styling */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb-color, rgba(127, 127, 127, 0.4)) transparent;
+}
+
+/* Auto-hiding native compositor scrollbar for main app scroll host */
+.app-scroll-host {
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.app-scroll-host:hover,
+.app-scroll-host.is-scrolling {
+  scrollbar-color: var(--scrollbar-thumb-color, rgba(127, 127, 127, 0.35)) transparent;
+}

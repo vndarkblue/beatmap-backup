@@ -3,7 +3,7 @@ use crate::normalize::register_normalize_function;
 use rusqlite::Connection;
 
 /// Current database schema version.
-pub const CURRENT_SCHEMA_VERSION: i32 = 4;
+pub const CURRENT_SCHEMA_VERSION: i32 = 5;
 
 /// Initializes SQLite database settings, registers scalar functions, and runs schema migrations.
 ///
@@ -102,7 +102,8 @@ fn run_migrations(conn: &Connection, current_version: i32) -> Result<(), SqliteE
                 added_at           INTEGER NOT NULL DEFAULT 0,
                 data_source        TEXT NOT NULL DEFAULT 'local_scan',
                 lazer_uuid         TEXT DEFAULT NULL,
-                search_text        TEXT NOT NULL DEFAULT ''
+                search_text        TEXT NOT NULL DEFAULT '',
+                disk_size_bytes    INTEGER DEFAULT NULL
             );
 
             CREATE TABLE IF NOT EXISTS beatmaps (
@@ -289,6 +290,22 @@ fn run_migrations(conn: &Connection, current_version: i32) -> Result<(), SqliteE
             LEFT JOIN beatmapsets bs ON b.beatmapset_id = bs.id;
             ",
         )?;
+    }
+
+    if current_version < 5 {
+        let has_disk_size: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('beatmapsets') WHERE name = 'disk_size_bytes'",
+                [],
+                |r| r.get::<_, i64>(0).map(|c| c > 0),
+            )
+            .unwrap_or(false);
+
+        if !has_disk_size {
+            conn.execute_batch(
+                "ALTER TABLE beatmapsets ADD COLUMN disk_size_bytes INTEGER DEFAULT NULL;",
+            )?;
+        }
     }
 
     // Update version in meta table

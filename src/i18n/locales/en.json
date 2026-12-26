@@ -155,7 +155,11 @@
     "title": "Backup",
     "backupBeatmapTitle": "Backup beatmaps",
     "beatmaps": {
-      "title": "Advanced Options"
+      "title": "Advanced Options",
+      "oszScopeLabel": ".osz packaging scope",
+      "oszScopeOfflineOnly": "Offline only",
+      "oszScopeAllFiltered": "All filtered (100%)",
+      "filteredEstimate": "Estimated filtered output: ~{size}"
     },
     "subtitle": "Backup beatmapset IDs or offline beatmaps (.osz) to your backup bundle.",
     "button": "Backup",
@@ -168,7 +172,7 @@
       "title": "Backup content",
       "onlineIds": "Online beatmapset IDs",
       "localBeatmaps": "Offline beatmaps (.osz)",
-      "localBeatmapsPending": "Includes unranked, graveyard, or beatmaps without online IDs. These will be packaged into .osz files in the backup bundle.",
+      "localBeatmapsPending": "Includes only unsubmitted beatmaps or sets containing locally edited/custom difficulties (no online ID) that cannot be downloaded from mirrors. These will be packaged into .osz files in the backup bundle.",
       "onlineIdsPending": "Beatmapset IDs can be used to restore beatmapsets on the Restore page."
     },
     "success": "Successfully backed up {count} beatmaps",

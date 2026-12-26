@@ -55,6 +55,7 @@ fn make_dummy_set(
         data_source,
         lazer_uuid: None,
         search_text: String::new(),
+        disk_size_bytes: None,
     }
 }
 

@@ -3,7 +3,7 @@ use super::stats::count_dir_entries_matching;
 use crate::error::IntoIpcError;
 use crate::state::AppState;
 use bb_core::error::{ErrorCode, IpcError};
-use bb_core::models::backup::ClientSourceType;
+use bb_core::models::backup::{derive_local_beatmapset_db_id, ClientSourceType, LocalSetNamespace};
 use bb_core::models::beatmap::{
     BeatmapRecord, BeatmapSetRecord, BeatmapSource, GameMode, SyncSummary,
 };
@@ -22,7 +22,7 @@ use tauri::State;
 /// and records the latest on-disk source fingerprint (`FR-05`).
 /// Caller must ensure osu!stable is not running.
 #[allow(clippy::too_many_lines)]
-pub(crate) fn sync_stable_into_connection(
+pub fn sync_stable_into_connection(
     conn: &mut rusqlite::Connection,
     dir_path: &Path,
 ) -> Result<SyncSummary, IpcError> {
@@ -35,17 +35,49 @@ pub(crate) fn sync_stable_into_connection(
     }
 
     let stable_db = read_stable_db(&db_file, false).map_err(|e| e.into_ipc_error())?;
+    ingest_stable_db_into_connection(conn, dir_path, stable_db)
+}
 
-    let mut sets_map: HashMap<i32, BeatmapSetRecord> = HashMap::new();
+/// Ingests an already-parsed `StableDatabase` into `conn` (testability seam detached from binary reader).
+///
+/// # Errors
+/// Returns `IpcError` on SQLite upsert or metadata persistence failure.
+#[allow(clippy::too_many_lines)]
+pub fn ingest_stable_db_into_connection(
+    conn: &mut rusqlite::Connection,
+    dir_path: &Path,
+    stable_db: bb_osu_db::stable_db::StableDatabase,
+) -> Result<SyncSummary, IpcError> {
+    let mut sets_map: HashMap<i64, BeatmapSetRecord> = HashMap::new();
     let mut maps: Vec<BeatmapRecord> = Vec::new();
+    let songs_root = bb_fs::resolve_case_insensitive_child(dir_path, "Songs").ok();
 
     for b in stable_db.beatmaps {
         let status = status_from_stable_byte(b.submission_status);
-        let set_id = i64::from(b.mapset_id);
+        let set_id = if b.mapset_id > 0 {
+            i64::from(b.mapset_id)
+        } else {
+            let local_key = if b.folder_name.trim().is_empty() {
+                b.md5.as_str()
+            } else {
+                b.folder_name.as_str()
+            };
+            derive_local_beatmapset_db_id(LocalSetNamespace::StableFolder, local_key)
+        };
 
-        sets_map
-            .entry(b.mapset_id)
-            .or_insert_with(|| BeatmapSetRecord {
+        sets_map.entry(set_id).or_insert_with(|| {
+            let disk_size_bytes = if b.folder_name.trim().is_empty() {
+                None
+            } else {
+                songs_root.as_deref().and_then(|root| {
+                    bb_fs::resolve_case_insensitive_child(root, &b.folder_name)
+                        .ok()
+                        .filter(|p| p.is_dir())
+                        .map(|p| bb_fs::sum_directory_files_bytes(&p))
+                })
+            };
+
+            BeatmapSetRecord {
                 id: set_id,
                 title: b.title_roman.clone(),
                 title_unicode: b.title_unicode.clone(),
@@ -67,7 +99,9 @@ pub(crate) fn sync_stable_into_connection(
                 data_source: BeatmapSource::OsuDb,
                 lazer_uuid: None,
                 search_text: String::new(),
-            });
+                disk_size_bytes,
+            }
+        });
 
         maps.push(BeatmapRecord {
             md5: b.md5.clone(),

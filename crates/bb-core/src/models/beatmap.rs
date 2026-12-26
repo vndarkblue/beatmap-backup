@@ -162,6 +162,8 @@ pub struct BeatmapSetRecord {
     pub data_source: BeatmapSource,
     pub lazer_uuid: Option<String>,
     pub search_text: String,
+    #[serde(default)]
+    pub disk_size_bytes: Option<u64>,
 }
 
 /// Full record representing a single beatmap difficulty in the SQLite database.

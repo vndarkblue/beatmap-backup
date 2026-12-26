@@ -155,7 +155,11 @@
     "title": "Sao lưu",
     "backupBeatmapTitle": "Sao lưu beatmap",
     "beatmaps": {
-      "title": "Tuỳ chọn nâng cao"
+      "title": "Tuỳ chọn nâng cao",
+      "oszScopeLabel": "Phạm vi đóng gói .osz",
+      "oszScopeOfflineOnly": "Chỉ map ngoại tuyến",
+      "oszScopeAllFiltered": "Toàn bộ kết quả lọc (100%)",
+      "filteredEstimate": "Dung lượng ước tính: ~{size}"
     },
     "subtitle": "Sao lưu Beatmapset ID hoặc beatmap ngoại tuyến (.osz) vào gói sao lưu.",
     "button": "Sao lưu",
@@ -168,7 +172,7 @@
       "title": "Nội dung sao lưu",
       "onlineIds": "Beatmapset ID",
       "localBeatmaps": "Beatmap ngoại tuyến (.osz)",
-      "localBeatmapsPending": "Bao gồm các beatmap chưa xếp hạng, graveyard hoặc không có ID online. Các beatmap này sẽ được đóng gói thành file .osz trong gói sao lưu.",
+      "localBeatmapsPending": "Chỉ đóng gói các beatmap không thể tải từ mirror (chưa có ID online hoặc chứa difficulty cục bộ/tự chỉnh sửa) thành file .osz trong gói sao lưu.",
       "onlineIdsPending": "Beatmapset ID có thể được dùng để khôi phục beatmap ở trang Khôi phục."
     },
     "success": "Đã sao lưu thành công {count} beatmap",

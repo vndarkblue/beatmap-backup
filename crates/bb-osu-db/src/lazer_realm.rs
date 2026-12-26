@@ -1,7 +1,6 @@
 use crate::error::OsuDbError;
 use bb_core::status::{lazer_status_label, status_from_lazer_int, BeatmapStatus};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -226,30 +225,10 @@ pub fn filter_user_skins(skins: impl IntoIterator<Item = LazerSkin>) -> Vec<Laze
 
 /// Resolves the actual Lazer storage directory by inspecting `<lazer_dir>/storage.ini`.
 ///
-/// If `storage.ini` exists and specifies `FullPath = ...`, and that path exists, returns the target.
-/// Supports both root-level `FullPath = ...` and sections like `[Storage]`.
-/// Otherwise returns the original `lazer_dir`.
+/// Delegates to the shared cross-crate parser in `bb_fs::auto_detect`.
 #[must_use]
 pub fn resolve_lazer_storage_dir(lazer_dir: &Path) -> PathBuf {
-    let ini_path = lazer_dir.join("storage.ini");
-    if ini_path.is_file() {
-        if let Ok(content) = fs::read_to_string(&ini_path) {
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if let Some(idx) = trimmed.find('=') {
-                    let key = trimmed[..idx].trim();
-                    let val = trimmed[idx + 1..].trim();
-                    if key.eq_ignore_ascii_case("FullPath") && !val.is_empty() {
-                        let target = PathBuf::from(val);
-                        if target.exists() {
-                            return target;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    lazer_dir.to_path_buf()
+    bb_fs::resolve_lazer_storage_dir(lazer_dir)
 }
 
 /// Sidecar-based implementation of `LazerDatabaseReader` invoking `lazer-realm-reader`.

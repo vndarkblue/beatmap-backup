@@ -17,6 +17,7 @@ use bb_core::models::backup::{
 use bb_core::models::download::QueueItem;
 use bb_core::models::settings::AppSettings;
 use bb_fs::BundlePathAllocator;
+use bb_osu_db::LazerDatabaseReader;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +31,7 @@ pub(super) struct MultiBackupContext<'a> {
     pub queue_items: &'a [QueueItem],
     pub cancel_flag: &'a AtomicBool,
     pub on_progress: &'a mut dyn FnMut(MultiBackupProgressPayload),
+    pub lazer_reader_override: Option<&'a dyn LazerDatabaseReader>,
     pub warnings: Vec<BackupSkippedItem>,
     pub total_archive_bytes: u64,
     pub manifest_sets: Vec<BbakSetItemV3>,

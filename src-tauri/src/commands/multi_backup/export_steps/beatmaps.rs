@@ -6,11 +6,14 @@ use crate::error::IntoIpcError;
 use crate::events::MultiBackupProgressPayload;
 use bb_core::error::{ErrorCode, IpcError};
 use bb_core::models::backup::{
-    BackupObjectKind, BackupSkippedItem, BbakBeatmapItem, BbakSetItemV3, ClientSourceType,
+    normalize_manifest_set_id, BackupObjectKind, BackupSkippedItem, BbakBeatmapItem, BbakSetItemV3,
+    ClientSourceType,
 };
 use bb_fs::packaging::package_beatmap_osz;
 use bb_fs::BundleAssetCategory;
-use bb_osu_db::lazer_export::export_lazer_beatmapset_osz_to_path;
+use bb_osu_db::lazer_export::{
+    export_lazer_beatmapset_osz_to_path, format_beatmapset_osz_filename,
+};
 use bb_osu_db::lazer_realm::{resolve_lazer_storage_dir, SidecarRealmReader};
 use bb_osu_db::LazerDatabaseReader;
 use std::collections::{HashMap, HashSet};
@@ -24,24 +27,6 @@ struct BackupSetRow {
     folder_name: String,
     lazer_uuid: Option<String>,
     data_source: String,
-}
-
-fn build_osz_raw_name(id: i64, artist: &str, title: &str) -> String {
-    let display_title = if title.is_empty() {
-        "Unknown Title"
-    } else {
-        title
-    };
-    let display_artist = if artist.is_empty() {
-        "Unknown Artist"
-    } else {
-        artist
-    };
-    if id > 0 {
-        format!("{id} {display_artist} - {display_title}.osz")
-    } else {
-        format!("local {display_artist} - {display_title}.osz")
-    }
 }
 
 fn enrich_missing_selected_sets_from_queue(ctx: &mut MultiBackupContext<'_>) {
@@ -104,27 +89,39 @@ pub(in crate::commands::multi_backup) fn export_beatmaps_step(
         }
     }
 
-    let package_local = ctx.request.backup_local_beatmaps && ctx.partial_root.is_some();
+    let package_osz = (ctx.request.backup_local_beatmaps || ctx.request.package_all_beatmaps)
+        && ctx.partial_root.is_some();
+
+    let stable_songs_root = ctx
+        .settings
+        .osu_stable_dir
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|dir| bb_fs::resolve_case_insensitive_child(Path::new(dir), "Songs").ok());
 
     let (lazer_resolved_dir, lazer_sets_by_uuid): (Option<PathBuf>, HashMap<String, _>) =
-        if package_local
+        if package_osz
             && (ctx.request.source_client == ClientSourceType::Lazer
                 || ctx.request.source_client == ClientSourceType::Hybrid)
         {
             if let Some(ref dir) = ctx.settings.osu_lazer_dir {
                 let resolved = resolve_lazer_storage_dir(Path::new(dir));
-                let realm_path = resolved.join("client.realm");
-                if !realm_path.is_file() {
-                    return Err(IpcError::new(
-                        ErrorCode::FileNotFound,
-                        format!(
-                            "osu!lazer client.realm not found at {}",
-                            realm_path.display()
-                        ),
-                    ));
-                }
-                let sidecar = SidecarRealmReader::new(&realm_path);
-                let sets = sidecar.read_beatmapsets().map_err(|e| e.into_ipc_error())?;
+                let sets = if let Some(reader) = ctx.lazer_reader_override {
+                    reader.read_beatmapsets().map_err(|e| e.into_ipc_error())?
+                } else {
+                    let realm_path = resolved.join("client.realm");
+                    if !realm_path.is_file() {
+                        return Err(IpcError::new(
+                            ErrorCode::FileNotFound,
+                            format!(
+                                "osu!lazer client.realm not found at {}",
+                                realm_path.display()
+                            ),
+                        ));
+                    }
+                    let sidecar = SidecarRealmReader::new(&realm_path);
+                    sidecar.read_beatmapsets().map_err(|e| e.into_ipc_error())?
+                };
                 (
                     Some(resolved),
                     sets.into_iter().map(|s| (s.id.clone(), s)).collect(),
@@ -213,9 +210,11 @@ pub(in crate::commands::multi_backup) fn export_beatmaps_step(
             };
 
             let is_offline_beatmap = id <= 0 || beatmaps.iter().any(|b| b.online_id <= 0);
+            let should_package_set =
+                package_osz && (ctx.request.package_all_beatmaps || is_offline_beatmap);
             let mut bundled_osz_file = None;
 
-            if package_local && is_offline_beatmap {
+            if should_package_set {
                 let Some(partial_root) = ctx.partial_root else {
                     continue;
                 };
@@ -226,49 +225,65 @@ pub(in crate::commands::multi_backup) fn export_beatmaps_step(
                     ClientSourceType::Lazer
                 };
 
-                let raw_name = build_osz_raw_name(id, &artist, &title);
+                let raw_name = format_beatmapset_osz_filename(
+                    item_source,
+                    id,
+                    lazer_uuid.as_deref(),
+                    &artist,
+                    &title,
+                );
                 let mut exported_local = false;
                 let mut skip_reason: Option<String> = None;
 
                 if is_stable_source && !folder_name.is_empty() {
-                    if let Some(ref stable_dir) = ctx.settings.osu_stable_dir {
-                        let src_folder = PathBuf::from(stable_dir).join("Songs").join(&folder_name);
-                        if src_folder.is_dir() {
-                            let (osz_dest, manifest_rel) = ctx
-                                .allocator
-                                .allocate(
-                                    partial_root,
-                                    BundleAssetCategory::Beatmaps,
-                                    ClientSourceType::Stable,
-                                    &raw_name,
-                                )
-                                .map_err(|e| e.into_ipc_error())?;
-                            if let Some(parent) = osz_dest.parent() {
-                                std::fs::create_dir_all(parent).map_err(|e| {
-                                    IpcError::new(ErrorCode::IoError, e.to_string())
-                                })?;
-                            }
-                            match package_beatmap_osz(&src_folder, &osz_dest) {
-                                Ok(()) => {
-                                    if let Ok(meta) = osz_dest.metadata() {
-                                        ctx.total_archive_bytes += meta.len();
-                                        bundled_osz_file = Some(manifest_rel);
-                                        ctx.packaged_set_ids.insert(id);
-                                        exported_local = true;
+                    if let Some(ref songs_root) = stable_songs_root {
+                        match bb_fs::resolve_case_insensitive_child(songs_root, &folder_name) {
+                            Ok(src_folder) if src_folder.is_dir() => {
+                                let (osz_dest, manifest_rel) = ctx
+                                    .allocator
+                                    .allocate(
+                                        partial_root,
+                                        BundleAssetCategory::Beatmaps,
+                                        ClientSourceType::Stable,
+                                        &raw_name,
+                                    )
+                                    .map_err(|e| e.into_ipc_error())?;
+                                if let Some(parent) = osz_dest.parent() {
+                                    std::fs::create_dir_all(parent).map_err(|e| {
+                                        IpcError::new(ErrorCode::IoError, e.to_string())
+                                    })?;
+                                }
+                                match package_beatmap_osz(&src_folder, &osz_dest) {
+                                    Ok(()) => {
+                                        if let Ok(meta) = osz_dest.metadata() {
+                                            ctx.total_archive_bytes += meta.len();
+                                            bundled_osz_file = Some(manifest_rel);
+                                            ctx.packaged_set_ids.insert(id);
+                                            exported_local = true;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        skip_reason =
+                                            Some(format!("Failed to package .osz: {err}"));
                                     }
                                 }
-                                Err(err) => {
-                                    skip_reason = Some(format!("Failed to package .osz: {err}"));
-                                }
                             }
-                        } else {
-                            skip_reason = Some(format!(
-                                "Beatmap folder not found on disk: {}",
-                                src_folder.display()
-                            ));
+                            Ok(src_folder) => {
+                                skip_reason = Some(format!(
+                                    "Beatmap folder not found on disk: {}",
+                                    src_folder.display()
+                                ));
+                            }
+                            Err(err) => {
+                                skip_reason = Some(format!(
+                                    "Unsafe beatmap folder path '{folder_name}': {err}"
+                                ));
+                            }
                         }
-                    } else {
+                    } else if ctx.settings.osu_stable_dir.is_none() {
                         skip_reason = Some("osu!stable directory is not configured".to_string());
+                    } else {
+                        skip_reason = Some("osu!stable Songs directory not found".to_string());
                     }
                 } else if is_stable_source {
                     skip_reason =
@@ -332,7 +347,7 @@ pub(in crate::commands::multi_backup) fn export_beatmaps_step(
             if should_include_in_manifest {
                 ctx.total_beatmaps += beatmaps.len();
                 ctx.manifest_sets.push(BbakSetItemV3 {
-                    id: i32::try_from(id).unwrap_or(0),
+                    id: normalize_manifest_set_id(id),
                     artist,
                     title,
                     creator,

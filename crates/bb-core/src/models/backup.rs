@@ -181,6 +181,10 @@ pub struct BackupEstimateOptions {
     pub backup_local_beatmaps: bool,
     pub backup_by_collection: bool,
     pub selected_collections: Option<Vec<String>>,
+    #[serde(default)]
+    pub package_all_beatmaps: bool,
+    #[serde(default)]
+    pub selected_set_ids: Option<Vec<i64>>,
 }
 
 /// Result of estimating backup set count, local map count, and byte size.
@@ -235,6 +239,8 @@ pub struct UnifiedBackupRequest {
     pub include_beatmaps: bool,
     pub backup_online_ids: bool,
     pub backup_local_beatmaps: bool,
+    #[serde(default)]
+    pub package_all_beatmaps: bool,
     pub backup_selected_map_replays: bool,
     pub include_orphaned_and_exported_replays: bool,
     pub selected_set_ids: Option<Vec<i64>>,
@@ -251,4 +257,46 @@ pub struct UnifiedBackupResult {
     pub summary: BackupSummaryMetadata,
     pub warnings: Vec<BackupSkippedItem>,
     pub auto_synced_sources: Vec<ClientSourceType>,
+}
+
+/// Namespace distinguishing local beatmapsets that lack an online `beatmapset_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocalSetNamespace {
+    StableFolder,
+    LazerUuid,
+}
+
+/// Derives a deterministic 48-bit negative SQLite ID (`<= -2`, safe in JS `Number.MAX_SAFE_INTEGER`)
+/// for local beatmapsets (`online_id <= 0`) using FNV-1a 64-bit over `"{stable|lazer}:{key.trim().to_lowercase()}"`.
+#[must_use]
+pub fn derive_local_beatmapset_db_id(namespace: LocalSetNamespace, key: &str) -> i64 {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    const MASK_48_BIT: u64 = 0x0000_FFFF_FFFF_FFFF;
+
+    let prefix = match namespace {
+        LocalSetNamespace::StableFolder => "stable",
+        LocalSetNamespace::LazerUuid => "lazer",
+    };
+    let normalized = format!("{prefix}:{}", key.trim().to_lowercase());
+
+    let mut hash = FNV_OFFSET_BASIS;
+    for byte in normalized.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+
+    let low48 = (hash & MASK_48_BIT).max(2);
+    -(i64::try_from(low48).unwrap_or(2))
+}
+
+/// Normalizes an internal SQLite `beatmapset_id` for `manifest.bbak` export:
+/// every local negative or zero ID maps to `0`, while positive online IDs are preserved.
+#[must_use]
+pub fn normalize_manifest_set_id(db_set_id: i64) -> i32 {
+    if db_set_id <= 0 {
+        0
+    } else {
+        i32::try_from(db_set_id).unwrap_or(0)
+    }
 }

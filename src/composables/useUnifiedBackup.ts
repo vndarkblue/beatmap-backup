@@ -387,6 +387,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
         includeBeatmaps: includeBeatmaps.value,
         backupOnlineIds: deps.backupOnlineIds.value,
         backupLocalBeatmaps: deps.backupLocalBeatmaps.value,
+        packageAllBeatmaps: false,
         backupSelectedMapReplays: includeScores.value,
         includeOrphanedAndExportedReplays: includeOrphanedAndExportedReplays.value,
         selectedSetIds: null,

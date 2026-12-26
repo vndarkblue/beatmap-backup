@@ -52,6 +52,7 @@ fn default_manifest_request(target: BackupOutputTarget) -> UnifiedBackupRequest 
         include_beatmaps: true,
         backup_online_ids: true,
         backup_local_beatmaps: false,
+        package_all_beatmaps: false,
         backup_selected_map_replays: false,
         include_orphaned_and_exported_replays: false,
         selected_set_ids: None,
@@ -89,6 +90,7 @@ fn sample_set_record(id: i64, artist: &str, title: &str, folder_name: &str) -> B
         data_source: BeatmapSource::OsuDb,
         lazer_uuid: None,
         search_text: String::new(),
+        disk_size_bytes: None,
     }
 }
 

@@ -17,7 +17,7 @@ pub mod zip_verify;
 pub use atomic::{atomic_rename_file, atomic_write_file};
 pub use auto_detect::{
     auto_detect_osu_paths, detect_osu_lazer_dir, detect_osu_stable_dir,
-    resolve_linux_lazer_data_dir,
+    parse_lazer_storage_ini_content, resolve_lazer_storage_dir, resolve_linux_lazer_data_dir,
 };
 pub use backup_tx::{BundleAssetCategory, BundlePathAllocator, StagingBundleGuard};
 pub use error::{FsError, PathGuardError};
@@ -28,7 +28,9 @@ pub use packaging::{
     package_folder_to_archive, package_skin_osk,
 };
 pub use path_guards::{
-    guard_external_url, guard_shell_open_path, resolve_safe_child_path, sanitize_archive_filename,
+    check_directory_writable, guard_external_url, guard_shell_open_path,
+    resolve_case_insensitive_child, resolve_safe_child_path, sanitize_archive_filename,
+    sum_directory_files_bytes,
 };
 pub use portable::{check_is_portable, resolve_app_data_dir, AppPaths};
 pub use process::{

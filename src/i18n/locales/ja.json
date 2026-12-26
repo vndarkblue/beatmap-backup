@@ -155,7 +155,11 @@
     "title": "バックアップ",
     "backupBeatmapTitle": "譜面バックアップ",
     "beatmaps": {
-      "title": "高度な設定"
+      "title": "高度な設定",
+      "oszScopeLabel": ".osz パッケージ範囲",
+      "oszScopeOfflineOnly": "オフラインのみ",
+      "oszScopeAllFiltered": "フィルタ結果すべて (100%)",
+      "filteredEstimate": "推定サイズ: ~{size}"
     },
     "subtitle": "譜面セットIDまたはオフライン譜面（.osz）をバックアップバンドルに保存します。",
     "button": "バックアップ",
@@ -168,7 +172,7 @@
       "title": "バックアップ対象",
       "onlineIds": "譜面ID",
       "localBeatmaps": "オフライン譜面 (.osz)",
-      "localBeatmapsPending": "未ランク、Graveyard、またはオンラインIDのない譜面を含みます。これらはバックアップバンドル内の .osz ファイルとして出力されます。",
+      "localBeatmapsPending": "ミラーからダウンロードできない譜面（オンラインIDがない、またはローカル編集・カスタム難易度を含むセット）のみを .osz ファイルとしてバンドルに保存します。",
       "onlineIdsPending": "譜面IDで復元ページから譜面を復元できます"
     },
     "success": "{count} 譜面がバックアップ済み",

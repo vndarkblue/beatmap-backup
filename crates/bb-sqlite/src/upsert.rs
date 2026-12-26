@@ -60,12 +60,12 @@ pub fn upsert_beatmapsets(
                     id, title, title_unicode, artist, artist_unicode, creator, source, tags,
                     status, bpm, folder_name, audio_filename, background_file, preview_time,
                     has_video, has_storyboard, last_updated, added_at, data_source, lazer_uuid,
-                    search_text
+                    search_text, disk_size_bytes
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                     ?9, ?10, ?11, ?12, ?13, ?14,
                     ?15, ?16, ?17, ?18, ?19, ?20,
-                    ?21
+                    ?21, ?22
                 )
                 ",
             )?,
@@ -91,7 +91,8 @@ pub fn upsert_beatmapsets(
                     added_at = ?18,
                     data_source = ?19,
                     lazer_uuid = COALESCE(?20, lazer_uuid),
-                    search_text = ?21
+                    search_text = ?21,
+                    disk_size_bytes = COALESCE(?22, disk_size_bytes)
                 WHERE id = ?1
                 ",
             )?,
@@ -101,7 +102,8 @@ pub fn upsert_beatmapsets(
                     folder_name = CASE WHEN folder_name = '' THEN ?2 ELSE folder_name END,
                     audio_filename = CASE WHEN audio_filename = '' THEN ?3 ELSE audio_filename END,
                     background_file = CASE WHEN background_file = '' THEN ?4 ELSE background_file END,
-                    lazer_uuid = COALESCE(lazer_uuid, ?5)
+                    lazer_uuid = COALESCE(lazer_uuid, ?5),
+                    disk_size_bytes = COALESCE(disk_size_bytes, ?6)
                 WHERE id = ?1
                 ",
             )?,
@@ -207,6 +209,8 @@ fn upsert_single_set(
         set.search_text.clone()
     };
 
+    let disk_size_i64 = set.disk_size_bytes.and_then(|v| i64::try_from(v).ok());
+
     match existing_source {
         None => {
             // New set insert
@@ -232,6 +236,7 @@ fn upsert_single_set(
                 set.data_source.as_str(),
                 set.lazer_uuid,
                 search_text,
+                disk_size_i64,
             ])?;
             Ok((1, 0))
         }
@@ -240,7 +245,7 @@ fn upsert_single_set(
             let existing_prio = source_priority(&existing);
 
             if incoming_prio >= existing_prio {
-                // Higher or equal priority: overwrite all fields
+                // Higher or equal priority: overwrite all fields (preserving known disk_size_bytes)
                 stmts.update_full.execute(params![
                     set.id,
                     set.title,
@@ -263,15 +268,17 @@ fn upsert_single_set(
                     set.data_source.as_str(),
                     set.lazer_uuid,
                     search_text,
+                    disk_size_i64,
                 ])?;
             } else {
-                // Lower priority: only update missing/empty fields, preserve status & bpm
+                // Lower priority: only update missing/empty fields, preserve status & bpm & disk_size_bytes
                 stmts.update_partial.execute(params![
                     set.id,
                     set.folder_name,
                     set.audio_filename,
                     set.background_file,
                     set.lazer_uuid,
+                    disk_size_i64,
                 ])?;
             }
             Ok((0, 1))

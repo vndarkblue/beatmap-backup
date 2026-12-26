@@ -302,6 +302,224 @@ pub fn guard_external_url(raw_url: &str) -> Result<Url, PathGuardError> {
     }
 }
 
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn verify_contained_on_disk(
+    candidate: &Path,
+    base_canonical: Option<&Path>,
+) -> Result<(), PathGuardError> {
+    let Ok(sym_meta) = std::fs::symlink_metadata(candidate) else {
+        return Ok(());
+    };
+    let is_link = is_symlink_or_reparse(&sym_meta);
+    let cand_canonical = match dunce::canonicalize(candidate) {
+        Ok(p) => p,
+        Err(source) => {
+            if is_link {
+                return Err(PathGuardError::PathTraversalAttempt);
+            }
+            return Err(PathGuardError::CanonicalizationFailed {
+                path: candidate.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if let Some(base_can) = base_canonical {
+        if !cand_canonical.starts_with(base_can) {
+            return Err(PathGuardError::PathTraversalAttempt);
+        }
+    }
+    Ok(())
+}
+
+/// Resolves one or more relative path segments case-insensitively inside `base_dir`
+/// for Linux `ext4` / Wine compatibility (`FR-06`), while still rejecting path traversal,
+/// drive letters, UNC prefixes, null bytes, and canonical escapes (including symlinks/junctions).
+///
+/// # Errors
+/// Returns `PathGuardError` if input violates path safety invariants.
+pub fn resolve_case_insensitive_child(
+    base_dir: &Path,
+    untrusted_child: &str,
+) -> Result<PathBuf, PathGuardError> {
+    if untrusted_child.trim().is_empty() {
+        return Err(PathGuardError::EmptyPath);
+    }
+    if untrusted_child.contains('\0') {
+        return Err(PathGuardError::NullByte);
+    }
+    if untrusted_child.contains(':') {
+        return Err(PathGuardError::DriveLetterNotAllowed);
+    }
+    if untrusted_child.starts_with(r"\\") || untrusted_child.starts_with("//") {
+        return Err(PathGuardError::UncPathNotAllowed);
+    }
+
+    let normalized = untrusted_child.replace('\\', "/");
+    let rel_path = Path::new(&normalized);
+    let mut segments: Vec<std::ffi::OsString> = Vec::new();
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let seg_str = seg.to_string_lossy();
+                let seg_trimmed = seg_str.trim();
+                if seg_trimmed == "." || seg_trimmed.is_empty() {
+                    continue;
+                }
+                if seg_trimmed == ".." {
+                    return Err(PathGuardError::PathTraversalAttempt);
+                }
+                segments.push(seg.to_os_string());
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(PathGuardError::PathTraversalAttempt);
+            }
+            Component::CurDir => {}
+        }
+    }
+
+    if segments.is_empty() {
+        return Err(PathGuardError::EmptyPath);
+    }
+
+    let base_canonical = if base_dir.exists() {
+        Some(dunce::canonicalize(base_dir).map_err(|source| {
+            PathGuardError::CanonicalizationFailed {
+                path: base_dir.to_path_buf(),
+                source,
+            }
+        })?)
+    } else {
+        None
+    };
+
+    let mut current = base_dir.to_path_buf();
+    for seg in segments {
+        let exact = current.join(&seg);
+        if std::fs::symlink_metadata(&exact).is_ok() {
+            verify_contained_on_disk(&exact, base_canonical.as_deref())?;
+            current = exact;
+            continue;
+        }
+
+        let target_lower = seg.to_string_lossy().to_lowercase();
+        let mut matched: Option<PathBuf> = None;
+        if current.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&current) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if name.to_string_lossy().to_lowercase() == target_lower {
+                        matched = Some(entry.path());
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(found) = matched {
+            verify_contained_on_disk(&found, base_canonical.as_deref())?;
+            current = found;
+        } else {
+            current = exact;
+        }
+    }
+
+    verify_contained_on_disk(&current, base_canonical.as_deref())?;
+    Ok(current)
+}
+
+/// Verifies write permission in `dir_path` by creating, writing, and deleting a temporary probe file (`FR-06`).
+///
+/// # Errors
+/// Returns `FsError` if directory does not exist, is not a directory, or cannot be written.
+pub fn check_directory_writable(dir_path: &Path) -> Result<(), crate::error::FsError> {
+    use std::io::Write;
+
+    let meta = std::fs::metadata(dir_path)?;
+    if !meta.is_dir() {
+        return Err(crate::error::FsError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Path is not a directory",
+        )));
+    }
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let probe_path = dir_path.join(format!(
+        ".bb_write_probe_{}_{nanos}.tmp",
+        std::process::id()
+    ));
+
+    let write_res = (|| -> Result<(), crate::error::FsError> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe_path)?;
+        file.write_all(b"ok")?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    let remove_res = if probe_path.exists() {
+        std::fs::remove_file(&probe_path)
+    } else {
+        Ok(())
+    };
+
+    write_res?;
+    remove_res?;
+    Ok(())
+}
+
+/// Sums the byte sizes of all regular files inside `dir_path` recursively, skipping unreadable entries
+/// and symlinks/NTFS junctions (`FR-04`).
+#[must_use]
+pub fn sum_directory_files_bytes(dir_path: &Path) -> u64 {
+    let Ok(root_meta) = std::fs::symlink_metadata(dir_path) else {
+        return 0;
+    };
+    if is_symlink_or_reparse(&root_meta) || !root_meta.is_dir() {
+        return 0;
+    }
+
+    let mut total = 0u64;
+    let mut stack = vec![dir_path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_symlink_or_reparse(&meta) {
+                continue;
+            }
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    total
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

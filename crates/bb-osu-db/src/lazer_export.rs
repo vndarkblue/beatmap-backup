@@ -38,31 +38,18 @@ pub fn sanitize_zip_entry_name(name: &str) -> Result<String, OsuDbError> {
 #[must_use]
 pub fn format_lazer_export_filename(set: &LazerBeatmapSet) -> String {
     let (artist, title) = if let Some(first_bm) = set.beatmaps.first() {
-        let a = if first_bm.artist.is_empty() {
-            "Unknown Artist"
-        } else {
-            &first_bm.artist
-        };
-        let t = if first_bm.title.is_empty() {
-            "Unknown Title"
-        } else {
-            &first_bm.title
-        };
-        (a, t)
+        (first_bm.artist.as_str(), first_bm.title.as_str())
     } else {
-        ("Unknown Artist", "Unknown Title")
+        ("", "")
     };
 
-    let base_name = if set.online_id > 0 {
-        let online_id = set.online_id;
-        format!("{online_id} {artist} - {title}.osz")
-    } else {
-        let prefix_len = 8.min(set.id.len());
-        let uuid_prefix = &set.id[..prefix_len];
-        format!("{uuid_prefix} {artist} - {title}.osz")
-    };
-
-    sanitize_archive_filename(&base_name)
+    format_beatmapset_osz_filename(
+        bb_core::models::backup::ClientSourceType::Lazer,
+        i64::from(set.online_id),
+        Some(&set.id),
+        artist,
+        title,
+    )
 }
 
 fn write_lazer_named_files_zip(
@@ -71,12 +58,8 @@ fn write_lazer_named_files_zip(
     target_path: &Path,
 ) -> Result<PathBuf, OsuDbError> {
     let resolved_root = crate::lazer_realm::resolve_lazer_storage_dir(lazer_root);
-    if let Some(parent) = target_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
 
+    let mut written_entries = 0usize;
     let mut zip_buffer = Cursor::new(Vec::new());
     {
         let mut zip = ZipWriter::new(&mut zip_buffer);
@@ -107,9 +90,22 @@ fn write_lazer_named_files_zip(
             let file_bytes = fs::read(&file_on_disk)?;
             zip.start_file(&entry_name, options)?;
             zip.write_all(&file_bytes)?;
+            written_entries += 1;
         }
 
         zip.finish()?;
+    }
+
+    if written_entries == 0 {
+        return Err(OsuDbError::EmptyArchive {
+            context: target_path.display().to_string(),
+        });
+    }
+
+    if let Some(parent) = target_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
     }
 
     let archive_bytes = zip_buffer.into_inner();
@@ -173,6 +169,81 @@ pub fn export_lazer_skin_osk_to_path<P: AsRef<Path>, F: AsRef<Path>>(
     target_osk_path: F,
 ) -> Result<PathBuf, OsuDbError> {
     write_lazer_named_files_zip(lazer_root.as_ref(), &skin.files, target_osk_path.as_ref())
+}
+
+/// Formats the canonical `.osz` filename per client convention (`FR-01` / Q3):
+/// - Online (`online_id > 0`): `"{online_id} {artist} - {title}.osz"`
+/// - Lazer local (`online_id <= 0`): `"{uuid_prefix8} {artist} - {title}.osz"` (UTF-8 safe via `.chars().take(8)`)
+/// - Stable local (`online_id <= 0`): `"local {artist} - {title}.osz"`
+#[must_use]
+pub fn format_beatmapset_osz_filename(
+    source: bb_core::models::backup::ClientSourceType,
+    online_id: i64,
+    lazer_uuid: Option<&str>,
+    artist: &str,
+    title: &str,
+) -> String {
+    let display_artist = if artist.trim().is_empty() {
+        "Unknown Artist"
+    } else {
+        artist
+    };
+    let display_title = if title.trim().is_empty() {
+        "Unknown Title"
+    } else {
+        title
+    };
+
+    let raw_name = if online_id > 0 {
+        format!("{online_id} {display_artist} - {display_title}.osz")
+    } else if source == bb_core::models::backup::ClientSourceType::Lazer {
+        let prefix: String = lazer_uuid
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(
+                || "local".to_string(),
+                |uuid| uuid.chars().take(8).collect::<String>(),
+            );
+        format!("{prefix} {display_artist} - {display_title}.osz")
+    } else {
+        format!("local {display_artist} - {display_title}.osz")
+    };
+
+    sanitize_archive_filename(&raw_name)
+}
+
+/// Sums the byte sizes of all existing content-addressed Lazer files under `<resolved_root>/files/` (`FR-04`).
+#[must_use]
+pub fn sum_lazer_named_files_bytes(
+    lazer_root: &Path,
+    files: &[crate::lazer_realm::LazerNamedFile],
+) -> u64 {
+    let resolved_root = crate::lazer_realm::resolve_lazer_storage_dir(lazer_root);
+    let files_dir = resolved_root.join("files");
+    let mut total = 0u64;
+
+    for named_file in files {
+        let Ok(entry_name) = sanitize_zip_entry_name(&named_file.filename) else {
+            continue;
+        };
+        if entry_name.is_empty() {
+            continue;
+        }
+
+        let hash = named_file.file_hash.to_ascii_lowercase();
+        if hash.len() < 3 {
+            continue;
+        }
+
+        let file_on_disk = files_dir.join(&hash[0..1]).join(&hash[0..2]).join(&hash);
+        if let Ok(meta) = fs::metadata(&file_on_disk) {
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+
+    total
 }
 
 #[cfg(test)]

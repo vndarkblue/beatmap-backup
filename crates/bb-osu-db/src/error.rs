@@ -44,4 +44,7 @@ pub enum OsuDbError {
 
     #[error("Zip-Slip security attempt detected for path: {0}")]
     ZipSlipAttempt(String),
+
+    #[error("Archive has no exportable files: {context}")]
+    EmptyArchive { context: String },
 }

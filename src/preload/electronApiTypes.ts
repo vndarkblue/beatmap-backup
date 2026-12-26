@@ -300,6 +300,8 @@ export interface ExportDataOptions {
   lazer: boolean
   backupOnlineIds?: boolean
   backupLocalBeatmaps?: boolean
+  packageAllBeatmaps?: boolean
+  selectedSetIds?: number[] | null
   backupByCollection?: boolean
   collectionMergeMode?: CollectionMergeMode
   selectedCollections?: string[]

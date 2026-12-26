@@ -19,6 +19,7 @@ pub fn create_ipc_builder() -> tauri_specta::Builder<tauri::Wry> {
             database::scan_local_songs,
             database::filter_beatmaps,
             database::filter_beatmapsets,
+            database::get_filtered_beatmapset_ids,
             database::get_library_stats,
             database::clear_database,
             // Download commands

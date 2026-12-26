@@ -82,10 +82,7 @@ pub async fn validate_osu_path(
                     error: Some("Download path is not a directory".to_string()),
                 });
             }
-            let is_readonly = dir_path
-                .metadata()
-                .map_or(true, |m| m.permissions().readonly());
-            if is_readonly {
+            if bb_fs::check_directory_writable(&dir_path).is_err() {
                 return Ok(PathValidationResultDto {
                     valid: false,
                     error: Some("No write permission in download path".to_string()),

@@ -10,6 +10,7 @@ export const commands = {
 	scanLocalSongs: (songsDir: string) => typedError<SyncSummary, IpcError_Serialize>(__TAURI_INVOKE("scan_local_songs", { songsDir })),
 	filterBeatmaps: (query: BeatmapFilterQuery_Deserialize) => typedError<PaginatedBeatmaps, IpcError_Serialize>(__TAURI_INVOKE("filter_beatmaps", { query })),
 	filterBeatmapsets: (query: BeatmapFilterQuery_Deserialize) => typedError<PaginatedBeatmapSets_Serialize, IpcError_Serialize>(__TAURI_INVOKE("filter_beatmapsets", { query })),
+	getFilteredBeatmapsetIds: (query: BeatmapFilterQuery_Deserialize) => typedError<number[], IpcError_Serialize>(__TAURI_INVOKE("get_filtered_beatmapset_ids", { query })),
 	getLibraryStats: () => typedError<LibraryStats_Serialize, IpcError_Serialize>(__TAURI_INVOKE("get_library_stats")),
 	clearDatabase: () => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clear_database")),
 	enqueueDownloads: (items: DownloadRequest_Deserialize[], skipInstalledCheck: boolean | null, options: EnqueueOptions_Deserialize | null) => typedError<EnqueueResult, IpcError_Serialize>(__TAURI_INVOKE("enqueue_downloads", { items, skipInstalledCheck, options })),
@@ -116,6 +117,8 @@ export type BackupEstimateOptions_Deserialize = {
 	backupLocalBeatmaps: boolean,
 	backupByCollection: boolean,
 	selectedCollections?: string[] | null,
+	packageAllBeatmaps?: boolean,
+	selectedSetIds?: number[] | null,
 };
 
 /**  Options for estimating backup set counts and byte sizes. */
@@ -126,6 +129,8 @@ export type BackupEstimateOptions_Serialize = {
 	backupLocalBeatmaps: boolean,
 	backupByCollection: boolean,
 	selectedCollections: string[] | null,
+	packageAllBeatmaps: boolean,
+	selectedSetIds: number[] | null,
 };
 
 /**  Object category for non-fatal skipped items during backup (FR-06). */
@@ -1343,6 +1348,7 @@ export type UnifiedBackupRequest_Deserialize = {
 	includeBeatmaps: boolean,
 	backupOnlineIds: boolean,
 	backupLocalBeatmaps: boolean,
+	packageAllBeatmaps?: boolean,
 	backupSelectedMapReplays: boolean,
 	includeOrphanedAndExportedReplays: boolean,
 	selectedSetIds?: number[] | null,
@@ -1359,6 +1365,7 @@ export type UnifiedBackupRequest_Serialize = {
 	includeBeatmaps: boolean,
 	backupOnlineIds: boolean,
 	backupLocalBeatmaps: boolean,
+	packageAllBeatmaps: boolean,
 	backupSelectedMapReplays: boolean,
 	includeOrphanedAndExportedReplays: boolean,
 	selectedSetIds: number[] | null,

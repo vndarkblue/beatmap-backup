@@ -19,6 +19,7 @@ use bb_fs::atomic::atomic_write_file;
 use bb_fs::process::ensure_osu_client_not_running;
 use bb_fs::{BundlePathAllocator, StagingBundleGuard};
 use bb_osu_db::lazer_realm::resolve_lazer_storage_dir;
+use bb_osu_db::LazerDatabaseReader;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -196,6 +197,34 @@ pub fn execute_unified_backup(
     process_guard_fn: &ProcessGuardFn,
     on_progress: &mut dyn FnMut(MultiBackupProgressPayload),
 ) -> Result<UnifiedBackupResult, IpcError> {
+    execute_unified_backup_with_lazer_reader(
+        conn,
+        settings,
+        request,
+        queue_items,
+        cancel_flag,
+        process_guard_fn,
+        None,
+        on_progress,
+    )
+}
+
+/// Same as [`execute_unified_backup`], allowing tests to inject a mock [`LazerDatabaseReader`]
+/// instead of spawning the external `.NET` sidecar (`client.realm` reader seam).
+///
+/// # Errors
+/// Returns `IpcError` on Tier-1 fatal errors (`OsuProcessRunning`, cancellation, I/O or DB failures).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn execute_unified_backup_with_lazer_reader(
+    conn: &mut rusqlite::Connection,
+    settings: &AppSettings,
+    request: &UnifiedBackupRequest,
+    queue_items: &[QueueItem],
+    cancel_flag: &AtomicBool,
+    process_guard_fn: &ProcessGuardFn,
+    lazer_reader_override: Option<&dyn LazerDatabaseReader>,
+    on_progress: &mut dyn FnMut(MultiBackupProgressPayload),
+) -> Result<UnifiedBackupResult, IpcError> {
     // 1. Pre-flight cancellation check
     check_cancelled(cancel_flag)?;
 
@@ -214,16 +243,22 @@ pub fn execute_unified_backup(
         .map_err(|e| e.into_ipc_error())?;
 
     // 3. Tier-1 fatal source check before mutating disk (FR-06)
-    validate_required_sources(settings, request.source_client)?;
+    if lazer_reader_override.is_none() {
+        validate_required_sources(settings, request.source_client)?;
+    }
 
     // 4. Dirty check & automatic pre-backup SQLite refresh (FR-05)
-    let auto_synced_sources = maybe_auto_sync_sources(
-        conn,
-        settings,
-        request.source_client,
-        cancel_flag,
-        on_progress,
-    )?;
+    let auto_synced_sources = if lazer_reader_override.is_some() {
+        Vec::new()
+    } else {
+        maybe_auto_sync_sources(
+            conn,
+            settings,
+            request.source_client,
+            cancel_flag,
+            on_progress,
+        )?
+    };
 
     let mut allocator = BundlePathAllocator::new();
 
@@ -242,6 +277,7 @@ pub fn execute_unified_backup(
                     queue_items,
                     cancel_flag,
                     on_progress,
+                    lazer_reader_override,
                     warnings: Vec::new(),
                     total_archive_bytes: 0,
                     manifest_sets: Vec::new(),
@@ -307,6 +343,7 @@ pub fn execute_unified_backup(
                     queue_items,
                     cancel_flag,
                     on_progress,
+                    lazer_reader_override,
                     warnings: Vec::new(),
                     total_archive_bytes: 0,
                     manifest_sets: Vec::new(),

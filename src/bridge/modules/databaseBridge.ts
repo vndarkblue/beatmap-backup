@@ -14,7 +14,7 @@ export function createDatabaseBridge(): ElectronApi['database'] {
       const stats = await unwrap(commands.getLibraryStats())
       const settings = await unwrap(commands.getSettings())
       return {
-        schemaVersion: 4,
+        schemaVersion: 5,
         totals: {
           beatmapsets: stats.totalBeatmapsets,
           beatmaps: stats.totalBeatmaps,
@@ -179,10 +179,9 @@ export function createDatabaseBridge(): ElectronApi['database'] {
       }
     },
     exportFilteredBackup: async (filter: Record<string, unknown>) => {
-      const query = buildBeatmapFilterQuery(filter, 50000, 0)
-      const res = await unwrap(commands.filterBeatmapsets(query))
+      const query = buildBeatmapFilterQuery(filter)
+      const setIds = await unwrap(commands.getFilteredBeatmapsetIds(query))
 
-      const setIds = res.items.map((s) => s.id)
       if (setIds.length === 0) {
         return {
           success: false,
@@ -203,22 +202,33 @@ export function createDatabaseBridge(): ElectronApi['database'] {
         }
       }
 
+      const rawSources = Array.isArray(filter.dataSources) ? (filter.dataSources as string[]) : []
+      const hasStable = rawSources.includes('osu_db') || rawSources.includes('local_scan')
+      const hasLazer = rawSources.includes('lazer_db')
+      let sourceClient: 'stable' | 'lazer' | 'hybrid' = 'hybrid'
+      if (hasStable && !hasLazer) {
+        sourceClient = 'stable'
+      } else if (hasLazer && !hasStable) {
+        sourceClient = 'lazer'
+      }
+
       const exportRes = await unwrap(
         commands.runUnifiedBackup({
           target: {
             mode: 'singleManifestFile',
             filePath: savePath
           },
-          sourceClient: 'hybrid',
+          sourceClient,
           includeBeatmaps: true,
           backupOnlineIds: true,
           backupLocalBeatmaps: false,
+          packageAllBeatmaps: false,
           backupSelectedMapReplays: false,
           includeOrphanedAndExportedReplays: false,
           selectedSetIds: setIds,
           selectedSkinIds: null,
-          includeCollections: true,
-          mergeCollectionNames: true,
+          includeCollections: false,
+          mergeCollectionNames: false,
           selectedCollectionKeys: null
         })
       )

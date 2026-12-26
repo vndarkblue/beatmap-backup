@@ -101,17 +101,7 @@ pub fn detect_osu_lazer_dir() -> Option<PathBuf> {
 #[must_use]
 pub fn resolve_storage_ini(ini_path: &Path) -> Option<PathBuf> {
     let content = fs::read_to_string(ini_path).ok()?;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if let Some(stripped) = trimmed.strip_prefix("FullPath") {
-            let val = stripped.trim_start_matches([' ', '=']);
-            let path = PathBuf::from(val.trim());
-            if path.exists() {
-                return Some(path);
-            }
-        }
-    }
-    None
+    parse_lazer_storage_ini_content(&content).filter(|p| p.exists())
 }
 
 fn is_valid_stable_dir(path: &Path) -> bool {
@@ -212,6 +202,50 @@ fn query_registry_stable_path() -> Result<PathBuf, ()> {
     }
 
     Err(())
+}
+
+/// Parses `storage.ini` content for `FullPath`, stripping UTF-8 BOM, whitespace, and surrounding quotes (`FR-01`).
+#[must_use]
+pub fn parse_lazer_storage_ini_content(content: &str) -> Option<PathBuf> {
+    let without_bom = content.strip_prefix('\u{feff}').unwrap_or(content);
+    for line in without_bom.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with(';')
+            || trimmed.starts_with('[')
+        {
+            continue;
+        }
+        if let Some((raw_key, raw_val)) = trimmed.split_once('=') {
+            if raw_key.trim().eq_ignore_ascii_case("FullPath") {
+                let mut val = raw_val.trim();
+                if val.len() >= 2
+                    && ((val.starts_with('"') && val.ends_with('"'))
+                        || (val.starts_with('\'') && val.ends_with('\'')))
+                {
+                    val = val[1..val.len() - 1].trim();
+                }
+                if !val.is_empty() {
+                    return Some(PathBuf::from(val));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the actual osu!lazer storage directory by reading `<lazer_dir>/storage.ini`,
+/// falling back to `lazer_dir` if absent, malformed, or pointing to a non-existent path (`FR-01`).
+#[must_use]
+pub fn resolve_lazer_storage_dir(lazer_dir: &Path) -> PathBuf {
+    let ini_path = lazer_dir.join("storage.ini");
+    if ini_path.is_file() {
+        if let Some(target) = resolve_storage_ini(&ini_path) {
+            return target;
+        }
+    }
+    lazer_dir.to_path_buf()
 }
 
 #[cfg(test)]

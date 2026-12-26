@@ -5,6 +5,32 @@ use bb_core::models::filter::{BeatmapFilterQuery, PaginatedBeatmapSets, Paginate
 use bb_sqlite::{filter_beatmaps as sqlite_filter_beatmaps, filter_beatmapsets as sqlite_filter};
 use tauri::State;
 
+/// Queries all matching unique beatmapset IDs without pagination limits (`FR-02`).
+///
+/// # Errors
+/// Returns `IpcError` on SQLite query failure.
+pub fn query_all_filtered_beatmapset_ids(
+    conn: &rusqlite::Connection,
+    query: &BeatmapFilterQuery,
+) -> Result<Vec<i64>, IpcError> {
+    bb_sqlite::get_filtered_beatmapset_ids(conn, query).map_err(|e| e.into_ipc_error())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_filtered_beatmapset_ids(
+    state: State<'_, AppState>,
+    query: BeatmapFilterQuery,
+) -> Result<Vec<i64>, IpcError> {
+    let db_conn = state.db_conn.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db_conn.lock();
+        query_all_filtered_beatmapset_ids(&conn, &query)
+    })
+    .await
+    .map_err(|e| IpcError::new(ErrorCode::InternalError, e.to_string()))?
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn filter_beatmaps(

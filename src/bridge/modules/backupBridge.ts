@@ -102,6 +102,8 @@ export function createBackupBridge(): ElectronApi['backup'] {
           lazer: options.lazer,
           backupOnlineIds: !!options.backupOnlineIds,
           backupLocalBeatmaps: !!options.backupLocalBeatmaps,
+          packageAllBeatmaps: !!options.packageAllBeatmaps,
+          selectedSetIds: options.selectedSetIds ?? null,
           backupByCollection: !!options.backupByCollection,
           selectedCollections: options.selectedCollections ?? null
         })
@@ -162,6 +164,7 @@ export function createBackupBridge(): ElectronApi['backup'] {
             includeBeatmaps: !!options.backupOnlineIds,
             backupOnlineIds: !!options.backupOnlineIds,
             backupLocalBeatmaps: false,
+            packageAllBeatmaps: false,
             backupSelectedMapReplays: false,
             includeOrphanedAndExportedReplays: false,
             selectedSetIds: null,
@@ -201,6 +204,7 @@ export function createBackupBridge(): ElectronApi['backup'] {
           includeBeatmaps: true,
           backupOnlineIds: !!options.backupOnlineIds,
           backupLocalBeatmaps: true,
+          packageAllBeatmaps: !!options.packageAllBeatmaps,
           backupSelectedMapReplays: false,
           includeOrphanedAndExportedReplays: false,
           selectedSetIds: null,

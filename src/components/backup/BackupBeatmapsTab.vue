@@ -90,21 +90,37 @@
                 </UiTooltip>
               </div>
 
-              <div class="flex items-center gap-1.5">
-                <UiSwitch
-                  v-model="backupLocalBeatmaps"
-                  :label="$t('backup.content.localBeatmaps')"
-                  size="sm"
-                />
-                <UiTooltip :text="$t('backup.content.localBeatmapsPending')" side="top">
-                  <button
-                    type="button"
-                    :aria-label="$t('backup.content.localBeatmapsPending')"
-                    class="inline-flex h-5 w-5 cursor-help items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-panel-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-accent-pink"
-                  >
-                    <AppIcon icon="$helpCircleOutline" :size="15" />
-                  </button>
-                </UiTooltip>
+              <div class="space-y-2">
+                <div class="flex items-center gap-1.5">
+                  <UiSwitch
+                    v-model="backupLocalBeatmaps"
+                    :label="$t('backup.content.localBeatmaps')"
+                    size="sm"
+                  />
+                  <UiTooltip :text="$t('backup.content.localBeatmapsPending')" side="top">
+                    <button
+                      type="button"
+                      :aria-label="$t('backup.content.localBeatmapsPending')"
+                      class="inline-flex h-5 w-5 cursor-help items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-panel-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-accent-pink"
+                    >
+                      <AppIcon icon="$helpCircleOutline" :size="15" />
+                    </button>
+                  </UiTooltip>
+                </div>
+
+                <div v-if="backupLocalBeatmaps" class="pl-6">
+                  <UiSegmentedControl
+                    v-model="oszPackagingScope"
+                    :options="oszScopeOptions"
+                    :aria-label="$t('backup.beatmaps.oszScopeLabel')"
+                    size="sm"
+                    full-width
+                  />
+                </div>
+              </div>
+
+              <div v-if="filteredEstimateText" class="pt-1 text-xs font-medium tabular-nums text-ink-2">
+                {{ filteredEstimateText }}
               </div>
             </div>
           </div>
@@ -158,6 +174,7 @@
             :duration-ms="durationMs"
             :is-loading="isLoading"
             :is-exporting="isExporting"
+            :export-disabled="!canExportFiltered"
             :export-percent="exportPercent"
             :export-stage-text="exportStageText"
             :export-item-name="exportItemName"
@@ -186,18 +203,23 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppIsland from '../common/AppIsland.vue'
 import DependencyPinningBanner from './DependencyPinningBanner.vue'
 import FilterCriteriaCard from '../filter/FilterCriteriaCard.vue'
 import FilterResultsCard from '../filter/FilterResultsCard.vue'
-import { AppIcon, UiButton, UiClientToggle, UiSwitch, UiToast, UiTooltip } from '@/components/ui'
+import {
+  AppIcon,
+  UiButton,
+  UiClientToggle,
+  UiSegmentedControl,
+  UiSwitch,
+  UiToast,
+  UiTooltip
+} from '@/components/ui'
+import { useBeatmapTabExport } from '@/composables/useBeatmapTabExport'
 import { type StatRanges, defaultModeStats, type FilterRow } from '../filter/types'
-import type {
-  ClientSourceType,
-  UnifiedBackupRequest_Deserialize as UnifiedBackupRequest
-} from '@/bindings/tauri'
 
 const props = withDefaults(
   defineProps<{
@@ -282,24 +304,55 @@ const beatmapCount = ref(0)
 const beatmapsetCount = ref(0)
 const durationMs = ref(0)
 const isLoading = ref(false)
-const isExporting = ref(false)
-const exportPercent = ref<number | undefined>(undefined)
-const exportStageText = ref('')
-const exportItemName = ref('')
-const isCancelling = ref(false)
-const isBundleExport = computed(() =>
-  Boolean(backupLocalBeatmaps.value || backupSelectedMapReplays.value)
-)
+
+const {
+  oszPackagingScope,
+  isBundleExport,
+  filteredEstimateText,
+  isExporting,
+  isCancelling,
+  exportPercent,
+  exportStageText,
+  exportItemName,
+  lastExportedPath,
+  canExportFiltered,
+  refreshFilteredEstimate,
+  executeFilteredExport
+} = useBeatmapTabExport({
+  stableBackup,
+  lazerBackup,
+  backupOnlineIds,
+  backupLocalBeatmaps,
+  backupSelectedMapReplays,
+  includeOrphanedAndExportedReplays,
+  beatmapCount,
+  buildFilterPayload
+})
+
+const oszScopeOptions = computed(() => [
+  { value: 'offlineOnly', label: t('backup.beatmaps.oszScopeOfflineOnly') },
+  { value: 'allFiltered', label: t('backup.beatmaps.oszScopeAllFiltered') }
+])
 
 // Notifications & Export State
 const showSnackbar = ref(false)
 const snackbarText = ref('')
 const snackbarColor = ref('success')
-const lastExportedPath = ref('')
 
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
+let estimateTimer: ReturnType<typeof setTimeout> | undefined
 let isResettingPage = false
 let activeQueryId = 0
+
+function scheduleFilteredEstimate(): void {
+  if (estimateTimer) {
+    clearTimeout(estimateTimer)
+    estimateTimer = undefined
+  }
+  estimateTimer = setTimeout(() => {
+    void refreshFilteredEstimate()
+  }, 150)
+}
 
 const isFilterDefault = computed(() => {
   const modesDefault = selectedModes.value.length === 1 && selectedModes.value[0] === 'osu'
@@ -379,6 +432,7 @@ async function executeFilter(minLoadingMs = 0): Promise<void> {
     beatmapCount.value = result.beatmapCount || 0
     beatmapsetCount.value = result.beatmapsetCount || 0
     durationMs.value = result.durationMs || 0
+    scheduleFilteredEstimate()
   } catch (err) {
     if (currentQueryId === activeQueryId) {
       console.error('Failed to execute beatmap filter:', err)
@@ -471,23 +525,26 @@ watch([page, pageSize], () => {
   void executeFilter(200)
 })
 
+watch(
+  [
+    backupOnlineIds,
+    backupLocalBeatmaps,
+    oszPackagingScope,
+    backupSelectedMapReplays,
+    stableBackup,
+    lazerBackup
+  ],
+  () => scheduleFilteredEstimate()
+)
+
 async function handleExport(): Promise<void> {
-  if (beatmapCount.value === 0 || isExporting.value) return
-  isExporting.value = true
-  exportPercent.value = undefined
-  exportStageText.value = isBundleExport.value
-    ? t('backup.bundle.exporting')
-    : t('filter.results.exporting')
-  exportItemName.value = isBundleExport.value ? '' : t('backup.unified.modeManifestDesc')
-  isCancelling.value = false
-  lastExportedPath.value = ''
+  if (!canExportFiltered.value || isExporting.value) return
 
   let cleanupMulti: (() => void) | null = null
   let cleanupLocal: (() => void) | null = null
 
   try {
     cleanupMulti = window.electronAPI.multiBackup.onProgress((p) => {
-      console.debug('[Export MultiBackup Progress]', p)
       if (p.total > 0) {
         exportPercent.value = Math.min(100, Math.round((p.current / p.total) * 100))
         exportStageText.value = `${p.stage.toUpperCase()}: ${p.current}/${p.total}`
@@ -495,7 +552,6 @@ async function handleExport(): Promise<void> {
       }
     })
     cleanupLocal = window.electronAPI.backup.onLocalExportProgress((p) => {
-      console.debug('[Export Local osz Progress]', p)
       if (p.total > 0) {
         exportPercent.value = Math.min(100, Math.round((p.current / p.total) * 100))
         exportStageText.value = t('backup.localProgress', {
@@ -507,71 +563,26 @@ async function handleExport(): Promise<void> {
       }
     })
 
-    const payload = buildFilterPayload()
-
-    // If packaging local .osz or replays, export complete structured bundle into chosen directory
-    if (backupLocalBeatmaps.value || backupSelectedMapReplays.value) {
-      const targetDir = await window.electronAPI.system.selectDirectory()
-      if (!targetDir) {
-        isExporting.value = false
-        return
-      }
-
-      let sourceClient: ClientSourceType = 'stable'
-      if (stableBackup.value && lazerBackup.value) {
-        sourceClient = 'hybrid'
-      } else if (lazerBackup.value) {
-        sourceClient = 'lazer'
-      }
-
-      // Query all matching set IDs for current filter
-      const filterResult = (await window.electronAPI.database.filterBeatmaps({
-        ...payload,
-        page: 1,
-        pageSize: 50000
-      })) as { rows: FilterRow[] }
-
-      const setIds = Array.from(new Set(filterResult.rows.map((r) => r.beatmapsetId)))
-
-      const request: UnifiedBackupRequest = {
-        target: {
-          mode: 'directoryBundle',
-          parentDirectory: targetDir
-        },
-        sourceClient,
-        includeBeatmaps: true,
-        backupOnlineIds: backupOnlineIds.value,
-        backupLocalBeatmaps: backupLocalBeatmaps.value,
-        backupSelectedMapReplays: backupSelectedMapReplays.value,
-        includeOrphanedAndExportedReplays: includeOrphanedAndExportedReplays.value,
-        selectedSetIds: setIds.length > 0 ? setIds : null,
-        selectedSkinIds: null,
-        includeCollections: false,
-        mergeCollectionNames: false,
-        selectedCollectionKeys: null
-      }
-
-      const result = await window.electronAPI.multiBackup.runUnified(request)
-      lastExportedPath.value = result.summary.outputPath || targetDir
-      snackbarColor.value = result.warnings.length > 0 ? 'warning' : 'success'
-      snackbarText.value =
-        result.warnings.length > 0
-          ? `${t('backup.bundle.success', { path: lastExportedPath.value })} (${t('backup.warnings.skippedSummary', { count: result.warnings.length })})`
-          : t('backup.bundle.success', { path: lastExportedPath.value })
-      showSnackbar.value = true
-    } else {
-      // Fast .bbak JSON manifest export
-      const result = await window.electronAPI.database.exportFilteredBackup(payload)
-      if (result.success) {
-        lastExportedPath.value = result.filePath || ''
+    const result = await executeFilteredExport()
+    if (result.cancelled) {
+      return
+    }
+    if (result.success) {
+      if (isBundleExport.value) {
+        snackbarColor.value = result.warningCount > 0 ? 'warning' : 'success'
+        snackbarText.value =
+          result.warningCount > 0
+            ? `${t('backup.bundle.success', { path: result.outputPath })} (${t('backup.warnings.skippedSummary', { count: result.warningCount })})`
+            : t('backup.bundle.success', { path: result.outputPath })
+      } else {
         snackbarColor.value = 'success'
         snackbarText.value = t('filter.results.exportSuccess', { count: result.count })
-        showSnackbar.value = true
-      } else if (result.error && result.error !== 'cancelled') {
-        snackbarColor.value = 'error'
-        snackbarText.value = t('filter.results.exportError')
-        showSnackbar.value = true
       }
+      showSnackbar.value = true
+    } else if (result.error) {
+      snackbarColor.value = 'error'
+      snackbarText.value = t('filter.results.exportError')
+      showSnackbar.value = true
     }
   } catch (err) {
     console.error('Failed to export beatmaps:', err)
@@ -581,11 +592,6 @@ async function handleExport(): Promise<void> {
   } finally {
     cleanupMulti?.()
     cleanupLocal?.()
-    isExporting.value = false
-    isCancelling.value = false
-    exportPercent.value = undefined
-    exportStageText.value = ''
-    exportItemName.value = ''
   }
 }
 
@@ -607,6 +613,11 @@ function openExportedPath(): void {
 
 onMounted(() => {
   void executeFilter(0)
+})
+
+onBeforeUnmount(() => {
+  if (debounceTimer) clearTimeout(debounceTimer)
+  if (estimateTimer) clearTimeout(estimateTimer)
 })
 </script>
 

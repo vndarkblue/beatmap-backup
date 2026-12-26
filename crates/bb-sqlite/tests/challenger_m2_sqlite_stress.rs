@@ -210,7 +210,7 @@ fn test_stress_migration_v3_to_v4_preserves_large_dataset() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version_recheck, "4");
+    assert_eq!(version_recheck, "5");
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn test_stress_stepwise_migration_from_v0_v1_v2() {
                 |r| r.get(0)
             )
             .unwrap(),
-        "4"
+        "5"
     );
 
     // 2. Database at v1
@@ -250,7 +250,7 @@ fn test_stress_stepwise_migration_from_v0_v1_v2() {
                 |r| r.get(0)
             )
             .unwrap(),
-        "4"
+        "5"
     );
 
     // 3. Database at v2
@@ -275,7 +275,7 @@ fn test_stress_stepwise_migration_from_v0_v1_v2() {
                 |r| r.get(0)
             )
             .unwrap(),
-        "4"
+        "5"
     );
 }
 

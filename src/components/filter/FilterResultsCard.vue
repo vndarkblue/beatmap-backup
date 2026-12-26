@@ -240,7 +240,7 @@
           size="md"
           prepend-icon="$export"
           :loading="isExporting"
-          :disabled="beatmapCount === 0 || isLoading"
+          :disabled="beatmapCount === 0 || isLoading || exportDisabled"
           class="px-5"
           @click="$emit('export')"
         >
@@ -307,6 +307,7 @@ const props = withDefaults(
     durationMs: number
     isLoading: boolean
     isExporting: boolean
+    exportDisabled?: boolean
     exportPercent?: number
     exportStageText?: string
     exportItemName?: string
@@ -318,6 +319,7 @@ const props = withDefaults(
   {
     sortBy: 'stars',
     sortOrder: 'desc',
+    exportDisabled: false,
     exportPercent: undefined,
     exportStageText: '',
     exportItemName: '',

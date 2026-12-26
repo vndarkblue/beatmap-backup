@@ -196,6 +196,10 @@ describe('Spec 001 — Unified Backup IPC Contract & Warnings Surface (Group D: 
         return Promise.resolve('D:/Backups')
       }
 
+      if (cmd === 'get_filtered_beatmapset_ids') {
+        return Promise.resolve([101, 202])
+      }
+
       if (cmd === 'filter_beatmapsets') {
         return Promise.resolve({
           items: [{ id: 101 }, { id: 202 }],

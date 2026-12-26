@@ -2,7 +2,7 @@ use super::dirty_tracker::record_client_sync_fingerprint;
 use crate::error::IntoIpcError;
 use crate::state::AppState;
 use bb_core::error::{ErrorCode, IpcError};
-use bb_core::models::backup::ClientSourceType;
+use bb_core::models::backup::{derive_local_beatmapset_db_id, ClientSourceType, LocalSetNamespace};
 use bb_core::models::beatmap::{
     BeatmapRecord, BeatmapSetRecord, BeatmapSource, GameMode, SyncSummary,
 };
@@ -18,7 +18,7 @@ use tauri::State;
 /// and records the latest on-disk source fingerprint (`FR-05`).
 /// Caller must ensure osu!lazer is not running.
 #[allow(clippy::too_many_lines)]
-pub(crate) fn sync_lazer_into_connection(
+pub fn sync_lazer_into_connection(
     conn: &mut rusqlite::Connection,
     dir_path: &Path,
 ) -> Result<SyncSummary, IpcError> {
@@ -32,13 +32,35 @@ pub(crate) fn sync_lazer_into_connection(
     }
 
     let reader = SidecarRealmReader::new(&realm_file);
+    sync_lazer_with_reader(conn, dir_path, &reader)
+}
+
+/// Synchronizes osu!lazer data into `conn` via an injected `LazerDatabaseReader` (testability seam).
+///
+/// # Errors
+/// Returns `IpcError` on reader failure or SQLite persistence error.
+#[allow(clippy::too_many_lines)]
+pub fn sync_lazer_with_reader(
+    conn: &mut rusqlite::Connection,
+    dir_path: &Path,
+    reader: &dyn LazerDatabaseReader,
+) -> Result<SyncSummary, IpcError> {
     let lazer_data = reader.read_all().map_err(|e| e.into_ipc_error())?;
+    let resolved_dir = resolve_lazer_storage_dir(dir_path);
 
     let mut sets = Vec::new();
     let mut maps = Vec::new();
 
     for s in lazer_data.beatmap_sets {
-        let set_id = i64::from(s.online_id);
+        let set_id = if s.online_id > 0 {
+            i64::from(s.online_id)
+        } else {
+            derive_local_beatmapset_db_id(LocalSetNamespace::LazerUuid, &s.id)
+        };
+        let disk_size_bytes = Some(bb_osu_db::sum_lazer_named_files_bytes(
+            &resolved_dir,
+            &s.files,
+        ));
         let status = status_from_lazer_int(s.status);
         let first_bm = s.beatmaps.first();
         let title = first_bm.map_or_else(String::new, |b| b.title.clone());
@@ -72,6 +94,7 @@ pub(crate) fn sync_lazer_into_connection(
             data_source: BeatmapSource::LazerDb,
             lazer_uuid: Some(s.id),
             search_text: String::new(),
+            disk_size_bytes,
         });
 
         for b in s.beatmaps {

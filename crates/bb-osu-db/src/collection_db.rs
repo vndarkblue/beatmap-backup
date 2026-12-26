@@ -139,7 +139,8 @@ pub fn write_stable_collections<P: AsRef<Path>>(
     // Create .bak backup if target already exists
     if p.exists() {
         let bak_path = p.with_extension("db.bak");
-        std::fs::copy(p, &bak_path)?;
+        let previous = std::fs::read(p)?;
+        bb_fs::atomic_write_file(&bak_path, &previous)?;
     }
 
     let bytes = serialize_collection_db(db)?;

@@ -8,5 +8,7 @@ pub use inspect::{
     format_mods_bitmask, inspect_restore_bundle_logic, inspect_restore_bundle_logic_with_cache,
     inspect_restore_bundle_logic_with_progress, InstalledBeatmapsCache,
 };
-pub use manifest::{collect_bundle_beatmap_osz, load_manifest, UnifiedManifest};
+pub use manifest::{
+    build_lazer_staged_collections, collect_bundle_beatmap_osz, load_manifest, UnifiedManifest,
+};
 pub use stable::restore_stable_installation;

@@ -701,6 +701,7 @@ fn test_adversarial_score_smart_deduplication_and_collection_merges() {
         sets: vec![],
         collections: vec![BbakCollectionItem {
             name: "Favorites".to_string(),
+            source: None,
             md5_list: vec!["md5_a".to_string(), "md5_b".to_string()],
         }],
         skins: vec![],
@@ -1003,6 +1004,7 @@ fn test_all_score_merge_policies_and_collection_merge_modes() {
             sets: vec![],
             collections: vec![BbakCollectionItem {
                 name: "Stream Practice".to_string(),
+                source: None,
                 md5_list: coll_md5s,
             }],
             skins: vec![],

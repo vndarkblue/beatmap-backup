@@ -191,6 +191,8 @@
       "mergeByName": "Gộp các Bộ sưu tập trùng tên",
       "syncNow": "Đồng bộ beatmap còn thiếu",
       "syncTooltip": "Tra cứu Beatmapset ID cho các beatmap còn thiếu trong máy",
+      "retryNotFound": "Thử lại mục không tìm thấy",
+      "rateLimitedCooldown": "Đã chạm giới hạn. Thử lại sau {seconds} giây",
       "secondsShort": "giây",
       "loading": "Đang tải collection...",
       "empty": "Không tìm thấy collection theo nguồn đã chọn.",

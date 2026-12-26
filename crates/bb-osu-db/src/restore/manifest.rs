@@ -8,6 +8,23 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Builds a `StableCollectionDatabase` for osu!lazer staging with collision-free names (`FR-03`).
+#[must_use]
+pub fn build_lazer_staged_collections(
+    collections: &[BbakCollectionItem],
+) -> crate::collection_db::StableCollectionDatabase {
+    crate::collection_db::StableCollectionDatabase {
+        version: 20_250_108,
+        collections: bb_core::models::backup::disambiguate_collection_items(collections.to_vec())
+            .into_iter()
+            .map(|c| crate::collection_db::StableCollection {
+                name: c.name,
+                beatmap_md5s: c.md5_list,
+            })
+            .collect(),
+    }
+}
+
 /// Unified manifest representation capable of parsing `.bbak` v1 (legacy text), v2, and v3.
 #[derive(Debug, Clone)]
 pub struct UnifiedManifest {

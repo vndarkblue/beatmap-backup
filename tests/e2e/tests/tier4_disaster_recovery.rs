@@ -121,6 +121,7 @@ fn test_tier4_full_disaster_recovery_simulation_stable() {
         collections: vec![
             BbakCollectionItem {
                 name: "Tournament Warmups".to_string(),
+                source: None,
                 md5_list: vec![
                     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
                     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
@@ -128,6 +129,7 @@ fn test_tier4_full_disaster_recovery_simulation_stable() {
             },
             BbakCollectionItem {
                 name: "Speed Practice".to_string(),
+                source: None,
                 md5_list: vec!["cccccccccccccccccccccccccccccccc".to_string()],
             },
         ],

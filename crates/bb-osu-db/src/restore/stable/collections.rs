@@ -12,6 +12,7 @@ pub(super) fn merge_collections_db_step(
     manifest: &UnifiedManifest,
     options: &RestoreExecutionOptions,
 ) -> Result<(usize, String), OsuDbError> {
+    bb_fs::ensure_osu_not_running(Some(stable_root))?;
     let coll_db_path = stable_root.join("collection.db");
     let mut target_coll_db = if coll_db_path.is_file() {
         read_stable_collections(&coll_db_path, false)?
@@ -24,7 +25,9 @@ pub(super) fn merge_collections_db_step(
 
     let mut collections_restored = 0;
 
-    for src_coll in &manifest.collections {
+    let collections =
+        bb_core::models::backup::disambiguate_collection_items(manifest.collections.clone());
+    for src_coll in &collections {
         let trimmed_src_name = src_coll.name.trim();
         let normalized_src_md5s: Vec<String> = src_coll
             .md5_list
@@ -89,7 +92,19 @@ pub(super) fn merge_collections_db_step(
         }
     }
 
-    write_stable_collections(&coll_db_path, &target_coll_db, false)?;
+    if !coll_db_path.exists() {
+        // Preserve the empty pre-restore state when creating a new database.
+        let empty = StableCollectionDatabase {
+            version: target_coll_db.version,
+            collections: Vec::new(),
+        };
+        let bytes = crate::collection_db::serialize_collection_db(&empty)?;
+        let backup_path = coll_db_path.with_extension("db.bak");
+        if !backup_path.exists() {
+            bb_fs::atomic_write_file(&backup_path, &bytes)?;
+        }
+    }
+    write_stable_collections(&coll_db_path, &target_coll_db, true)?;
     let bak_path = coll_db_path
         .with_extension("db.bak")
         .to_string_lossy()

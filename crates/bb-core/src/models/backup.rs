@@ -138,12 +138,62 @@ pub struct BbakSetItem {
     pub beatmap_count: usize,
 }
 
+/// Origin of an exported collection inside `manifest.bbak` (`FR-03` / Q1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum CollectionExportSource {
+    Stable,
+    Lazer,
+    Both,
+}
+
 /// Collection item inside a .bbak (v2/v3) backup file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BbakCollectionItem {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<CollectionExportSource>,
     pub md5_list: Vec<String>,
+}
+
+/// Produces unique, deterministic, suffix-collision-free collection names (`FR-03` / Q1).
+#[must_use]
+pub fn disambiguate_collection_items(
+    mut items: Vec<BbakCollectionItem>,
+) -> Vec<BbakCollectionItem> {
+    use std::collections::{HashMap, HashSet};
+    let mut counts = HashMap::new();
+    for item in &items {
+        *counts
+            .entry(item.name.trim().to_ascii_lowercase())
+            .or_insert(0usize) += 1;
+    }
+    let mut used: HashSet<String> = counts
+        .iter()
+        .filter(|(_, count)| **count == 1)
+        .map(|(name, _)| name.clone())
+        .collect();
+    for item in &mut items {
+        let name = item.name.trim().to_string();
+        if counts.get(&name.to_ascii_lowercase()) == Some(&1) {
+            continue;
+        }
+        let base = match item.source {
+            Some(CollectionExportSource::Stable) => format!("{name} (stable)"),
+            Some(CollectionExportSource::Lazer) => format!("{name} (lazer)"),
+            Some(CollectionExportSource::Both) => format!("{name} (both)"),
+            None => name,
+        };
+        let mut candidate = base.clone();
+        let mut suffix = 2usize;
+        while !used.insert(candidate.to_ascii_lowercase()) {
+            candidate = format!("{base} ({suffix})");
+            suffix += 1;
+        }
+        item.name = candidate;
+    }
+    items
 }
 
 /// v2 format specification for .bbak files.
@@ -246,6 +296,8 @@ pub struct UnifiedBackupRequest {
     pub selected_set_ids: Option<Vec<i64>>,
     pub selected_skin_ids: Option<Vec<String>>,
     pub include_collections: bool,
+    #[serde(default)]
+    pub filter_beatmaps_by_collections: bool,
     pub merge_collection_names: bool,
     pub selected_collection_keys: Option<Vec<String>>,
 }

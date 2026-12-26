@@ -83,9 +83,11 @@ pub(in crate::commands::multi_backup) fn export_beatmaps_step(
         }
     }
 
-    if let Some(ref keys) = ctx.request.selected_collection_keys {
-        if !append_collection_where_clause(keys, &mut bm_where, &mut bm_params) {
-            query_sets = false;
+    if ctx.request.filter_beatmaps_by_collections {
+        if let Some(ref keys) = ctx.request.selected_collection_keys {
+            if !append_collection_where_clause(keys, &mut bm_where, &mut bm_params) {
+                query_sets = false;
+            }
         }
     }
 
@@ -375,6 +377,9 @@ pub(in crate::commands::multi_backup) fn export_beatmaps_step(
 
     if ctx.request.backup_online_ids {
         enrich_missing_selected_sets_from_queue(ctx);
+        if ctx.request.filter_beatmaps_by_collections && !ctx.request.include_collections {
+            super::collections::append_collection_set_ids(ctx)?;
+        }
     }
 
     Ok(())

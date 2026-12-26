@@ -168,6 +168,7 @@
             @toggle-select-all="toggleSelectAllCollections"
             @set-sort="setSort"
             @sync-missing="syncMissingNow"
+            @retry-not-found="retryNotFoundNow"
             @export="handleCollectionExport"
           />
         </div>
@@ -246,6 +247,7 @@
             @toggle-select-all="toggleSelectAllCollections"
             @set-sort="setSort"
             @sync-missing="syncMissingNow"
+            @retry-not-found="retryNotFoundNow"
             @export="handleCollectionExport"
           />
         </div>
@@ -355,6 +357,7 @@ const {
   getSourceLabel,
   toggleSelectAllCollections,
   syncMissingNow,
+  retryNotFoundNow,
   handleCollectionExport,
   initialize,
   teardown

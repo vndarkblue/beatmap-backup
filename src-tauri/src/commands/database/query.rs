@@ -71,6 +71,8 @@ pub async fn clear_database(state: State<'_, AppState>) -> Result<(), IpcError> 
             "DELETE FROM scores;
              DELETE FROM skins;
              DELETE FROM collection_map_cache;
+             DELETE FROM collection_catalog;
+             DELETE FROM md5_resolution_cache;
              DELETE FROM beatmaps;
              DELETE FROM beatmapsets;
              DELETE FROM meta WHERE key != 'schema_version';

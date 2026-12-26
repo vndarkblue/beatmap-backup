@@ -1,5 +1,5 @@
 use bb_core::models::settings::AppSettings;
-use bb_downloader::DownloadQueueManager;
+use bb_downloader::{DownloadQueueManager, OsuDirectClient};
 use bb_fs::atomic::atomic_write_file;
 use bb_fs::portable::AppPaths;
 use parking_lot::{Mutex, RwLock};
@@ -12,6 +12,8 @@ pub struct AppState {
     pub settings: Arc<RwLock<AppSettings>>,
     pub db_conn: Arc<Mutex<rusqlite::Connection>>,
     pub downloader: Arc<DownloadQueueManager>,
+    pub osu_direct: Arc<OsuDirectClient>,
+    pub collection_sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub export_lock: Arc<tokio::sync::Mutex<()>>,
     pub cancel_export_flag: Arc<AtomicBool>,

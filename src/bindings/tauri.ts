@@ -26,9 +26,9 @@ export const commands = {
 	getDownloadEngineState: () => typedError<DownloadEngineStateDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("get_download_engine_state")),
 	handleDownloadRecovery: (resume: boolean) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("handle_download_recovery", { resume })),
 	checkMirrorsStatus: () => typedError<MirrorHealthStatus_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("check_mirrors_status")),
-	getCollections: (source: CollectionSource) => typedError<CollectionInfo[], IpcError_Serialize>(__TAURI_INVOKE("get_collections", { source })),
+	getCollections: (source: CollectionSource) => typedError<CollectionInfo_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("get_collections", { source })),
 	saveStableCollections: (osuDir: string, collections: CollectionInput[]) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("save_stable_collections", { osuDir, collections })),
-	syncMissingCollectionMaps: () => typedError<CollectionSyncResultDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("sync_missing_collection_maps")),
+	syncMissingCollectionMaps: (options: CollectionSyncOptions_Deserialize | null) => typedError<CollectionSyncResultDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("sync_missing_collection_maps", { options })),
 	inspectBbak: (filePath: string) => typedError<BbakPreview, IpcError_Serialize>(__TAURI_INVOKE("inspect_bbak", { filePath })),
 	estimateBackup: (options: BackupEstimateOptions_Deserialize) => typedError<BackupEstimateDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("estimate_backup", { options })),
 	getCachedSkins: () => typedError<SkinRecord[], IpcError_Serialize>(__TAURI_INVOKE("get_cached_skins")),
@@ -349,12 +349,37 @@ export type BeatmapSummary_Serialize = {
 export type ClientSourceType = "stable" | "lazer" | "hybrid";
 
 /**  Summary information for a collection returned across IPC. */
-export type CollectionInfo = {
+export type CollectionInfo = CollectionInfo_Serialize | CollectionInfo_Deserialize;
+
+/**  Summary information for a collection returned across IPC. */
+export type CollectionInfo_Deserialize = {
 	name: string,
 	source: CollectionSource,
 	beatmapCount: number,
 	beatmapsetCount: number,
 	missingCount: number,
+	resolvedOnlineCount?: number,
+	notFoundCount?: number,
+	pendingCount?: number,
+	resolvedOnlineMd5s?: string[],
+	notFoundMd5s?: string[],
+	pendingMd5s?: string[],
+	md5List: string[],
+};
+
+/**  Summary information for a collection returned across IPC. */
+export type CollectionInfo_Serialize = {
+	name: string,
+	source: CollectionSource,
+	beatmapCount: number,
+	beatmapsetCount: number,
+	missingCount: number,
+	resolvedOnlineCount: number,
+	notFoundCount: number,
+	pendingCount: number,
+	resolvedOnlineMd5s: string[],
+	notFoundMd5s: string[],
+	pendingMd5s: string[],
 	md5List: string[],
 };
 
@@ -369,6 +394,23 @@ export type CollectionMergeMode = "union" | "source_only" | "target_override";
 
 /**  Origin of a beatmap collection. */
 export type CollectionSource = "stable" | "lazer";
+
+/**  Scope options for `sync_missing_collection_maps` (`FR-01` / Q3). */
+export type CollectionSyncOptions = CollectionSyncOptions_Serialize | CollectionSyncOptions_Deserialize;
+
+/**  Scope options for `sync_missing_collection_maps` (`FR-01` / Q3). */
+export type CollectionSyncOptions_Deserialize = {
+	retryNotFound?: boolean,
+	sources?: CollectionSource[] | null,
+	selectedCollectionKeys?: string[] | null,
+};
+
+/**  Scope options for `sync_missing_collection_maps` (`FR-01` / Q3). */
+export type CollectionSyncOptions_Serialize = {
+	retryNotFound: boolean,
+	sources: CollectionSource[] | null,
+	selectedCollectionKeys: string[] | null,
+};
 
 /**  Summary of resolving missing collection MD5 hashes via osu.direct. */
 export type CollectionSyncResultDto = CollectionSyncResultDto_Serialize | CollectionSyncResultDto_Deserialize;
@@ -1354,6 +1396,7 @@ export type UnifiedBackupRequest_Deserialize = {
 	selectedSetIds?: number[] | null,
 	selectedSkinIds?: string[] | null,
 	includeCollections: boolean,
+	filterBeatmapsByCollections?: boolean,
 	mergeCollectionNames: boolean,
 	selectedCollectionKeys?: string[] | null,
 };
@@ -1371,6 +1414,7 @@ export type UnifiedBackupRequest_Serialize = {
 	selectedSetIds: number[] | null,
 	selectedSkinIds: string[] | null,
 	includeCollections: boolean,
+	filterBeatmapsByCollections: boolean,
 	mergeCollectionNames: boolean,
 	selectedCollectionKeys: string[] | null,
 };

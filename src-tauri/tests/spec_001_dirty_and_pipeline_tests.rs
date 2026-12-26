@@ -58,6 +58,7 @@ fn default_manifest_request(target: BackupOutputTarget) -> UnifiedBackupRequest 
         selected_set_ids: None,
         selected_skin_ids: None,
         include_collections: false,
+        filter_beatmaps_by_collections: false,
         merge_collection_names: true,
         selected_collection_keys: None,
     }

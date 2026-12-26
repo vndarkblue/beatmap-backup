@@ -388,6 +388,11 @@ pub fn sync_collection_cache(
     let tx = conn.transaction()?;
 
     tx.execute(
+        "INSERT OR IGNORE INTO collection_catalog (collection_name, collection_source) VALUES (?1, ?2)",
+        params![collection_name, source],
+    )?;
+
+    tx.execute(
         "DELETE FROM collection_map_cache WHERE collection_name = ? AND collection_source = ?",
         params![collection_name, source],
     )?;

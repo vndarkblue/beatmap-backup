@@ -97,6 +97,8 @@ pub fn run(paths: AppPaths) -> Result<(), Box<dyn std::error::Error>> {
         settings: Arc::new(RwLock::new(initial_settings)),
         db_conn: Arc::new(Mutex::new(db_conn)),
         downloader: Arc::new(downloader),
+        osu_direct: Arc::new(bb_downloader::OsuDirectClient::new()),
+        collection_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
         sync_lock: Arc::new(tokio::sync::Mutex::new(())),
         export_lock: Arc::new(tokio::sync::Mutex::new(())),
         cancel_export_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),

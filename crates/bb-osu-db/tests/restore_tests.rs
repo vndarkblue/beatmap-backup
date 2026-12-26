@@ -59,6 +59,7 @@ fn test_restore_stable_installation_roundtrip() {
         }],
         collections: vec![BbakCollectionItem {
             name: "Warmup".to_string(),
+            source: None,
             md5_list: vec!["abcdef".to_string()],
         }],
         skins: vec![],

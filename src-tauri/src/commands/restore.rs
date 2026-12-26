@@ -157,24 +157,17 @@ pub async fn stage_restore_lazer(
             if let Some(ref manifest) = loaded_manifest {
                 if !manifest.collections.is_empty() {
                     let staging_coll_dir = s_path.join("Collections");
-                    let _ = std::fs::create_dir_all(&staging_coll_dir);
+                    std::fs::create_dir_all(&staging_coll_dir)
+                        .map_err(|e| IpcError::new(ErrorCode::IoError, e.to_string()))?;
                     let target_coll_db_path = staging_coll_dir.join("collection.db");
-                    let stable_db = bb_osu_db::collection_db::StableCollectionDatabase {
-                        version: 20_250_108,
-                        collections: manifest
-                            .collections
-                            .iter()
-                            .map(|c| bb_osu_db::collection_db::StableCollection {
-                                name: c.name.clone(),
-                                beatmap_md5s: c.md5_list.clone(),
-                            })
-                            .collect(),
-                    };
-                    let _ = bb_osu_db::collection_db::write_stable_collections(
+                    let stable_db =
+                        bb_osu_db::build_lazer_staged_collections(&manifest.collections);
+                    bb_osu_db::collection_db::write_stable_collections(
                         &target_coll_db_path,
                         &stable_db,
                         false,
-                    );
+                    )
+                    .map_err(|e| e.into_ipc_error())?;
                 }
             }
         }

@@ -9,6 +9,7 @@ import type {
   BackupSkippedItem,
   BackupObjectKind,
   BackupSummaryMetadata,
+  CollectionSyncOptions,
   RestoreInspectionResult,
   RestoreExecutionOptions,
   RestoreResult,
@@ -33,6 +34,7 @@ export type {
   BackupSkippedItem,
   BackupObjectKind,
   BackupSummaryMetadata,
+  CollectionSyncOptions,
   RestoreInspectionResult,
   RestoreExecutionOptions,
   RestoreResult,
@@ -298,11 +300,13 @@ export type DownloadPushEvent =
 export interface ExportDataOptions {
   stable: boolean
   lazer: boolean
+  includeBeatmaps?: boolean
   backupOnlineIds?: boolean
   backupLocalBeatmaps?: boolean
   packageAllBeatmaps?: boolean
   selectedSetIds?: number[] | null
   backupByCollection?: boolean
+  filterBeatmapsByCollections?: boolean
   collectionMergeMode?: CollectionMergeMode
   selectedCollections?: string[]
 }
@@ -445,7 +449,7 @@ export interface ElectronApi {
     }) => Promise<{ success: boolean }>
     scanLocalSongs: (songsDir?: string) => Promise<{ success: boolean }>
     clearDatabase: () => Promise<{ success: boolean }>
-    syncCollections: () => Promise<ManualSyncResult>
+    syncCollections: (options?: CollectionSyncOptions) => Promise<ManualSyncResult>
     filterBeatmaps: (filter: Record<string, unknown>) => Promise<unknown>
     exportFilteredBackup: (
       filter: Record<string, unknown>

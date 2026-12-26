@@ -13,7 +13,7 @@ use bb_fs::process::ensure_osu_client_not_running;
 use bb_osu_db::collection_db::read_stable_collections;
 use bb_osu_db::scores_db::read_stable_scores_db;
 use bb_osu_db::stable_db::read_stable_db;
-use bb_sqlite::{set_meta, sync_collection_cache, upsert_beatmapsets};
+use bb_sqlite::{replace_source_collections, set_meta, upsert_beatmapsets};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tauri::State;
@@ -26,6 +26,8 @@ pub fn sync_stable_into_connection(
     conn: &mut rusqlite::Connection,
     dir_path: &Path,
 ) -> Result<SyncSummary, IpcError> {
+    ensure_osu_client_not_running(ClientSourceType::Stable, Some(dir_path), None)
+        .map_err(|e| e.into_ipc_error())?;
     let db_file = dir_path.join("osu!.db");
     if !db_file.exists() {
         return Err(IpcError::new(
@@ -48,6 +50,8 @@ pub fn ingest_stable_db_into_connection(
     dir_path: &Path,
     stable_db: bb_osu_db::stable_db::StableDatabase,
 ) -> Result<SyncSummary, IpcError> {
+    ensure_osu_client_not_running(ClientSourceType::Stable, Some(dir_path), None)
+        .map_err(|e| e.into_ipc_error())?;
     let mut sets_map: HashMap<i64, BeatmapSetRecord> = HashMap::new();
     let mut maps: Vec<BeatmapRecord> = Vec::new();
     let songs_root = bb_fs::resolve_case_insensitive_child(dir_path, "Songs").ok();
@@ -141,18 +145,31 @@ pub fn ingest_stable_db_into_connection(
 
     let upsert_res = upsert_beatmapsets(conn, &sets, &maps).map_err(|e| e.into_ipc_error())?;
 
-    let mut collections_synced = 0;
     let coll_file = dir_path.join("collection.db");
-    if coll_file.exists() {
-        if let Ok(coll_db) = read_stable_collections(&coll_file, false) {
-            for c in coll_db.collections {
-                let _ = sync_collection_cache(conn, &c.name, "stable", &c.beatmap_md5s);
-                collections_synced += 1;
+    let collection_data = if coll_file.exists() {
+        match read_stable_collections(&coll_file, false) {
+            Ok(db) => Some(
+                db.collections
+                    .into_iter()
+                    .map(|c| (c.name, c.beatmap_md5s))
+                    .collect::<Vec<_>>(),
+            ),
+            Err(error) => {
+                tracing::warn!("Could not read Stable collections: {error}");
+                None
             }
         }
-    }
-
-    let colls_count = collections_synced;
+    } else {
+        Some(Vec::new())
+    };
+    let collections_synced = if let Some(cols) = collection_data {
+        let count =
+            replace_source_collections(conn, "stable", &cols).map_err(|e| e.into_ipc_error())?;
+        let _ = set_meta(conn, "stable_collection_count", &count.to_string());
+        count
+    } else {
+        0
+    };
     let skins_count = count_dir_entries_matching(dir_path.join("Skins"), false, None);
     let replays_count =
         count_dir_entries_matching(dir_path.join("Data").join("r"), true, Some("osr"));
@@ -165,7 +182,6 @@ pub fn ingest_stable_db_into_connection(
     let _ = set_meta(conn, "stable_skin_count", &skins_count.to_string());
     let _ = set_meta(conn, "stable_score_count", &scores_count.to_string());
     let _ = set_meta(conn, "stable_replay_count", &replays_count.to_string());
-    let _ = set_meta(conn, "stable_collection_count", &colls_count.to_string());
     let _ = set_meta(conn, "stable_last_sync_time", &now_str);
     let _ = set_meta(conn, "last_sync_time", &now_str);
 

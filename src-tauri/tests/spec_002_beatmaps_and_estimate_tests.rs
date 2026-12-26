@@ -527,6 +527,7 @@ fn tc08_multiple_stable_and_lazer_local_sets_do_not_collide_and_match_manifest_p
         selected_set_ids: None,
         selected_skin_ids: None,
         include_collections: false,
+        filter_beatmaps_by_collections: false,
         merge_collection_names: false,
         selected_collection_keys: None,
     };
@@ -683,6 +684,7 @@ fn tc09_unpaginated_filter_exports_all_250_matching_sets_without_100_row_truncat
         selected_set_ids: Some(ids),
         selected_skin_ids: None,
         include_collections: false,
+        filter_beatmaps_by_collections: false,
         merge_collection_names: false,
         selected_collection_keys: None,
     };
@@ -885,6 +887,7 @@ fn tc10_package_all_beatmaps_exports_both_online_and_offline_filtered_sets_as_os
         selected_set_ids: Some(selected.clone()),
         selected_skin_ids: None,
         include_collections: false,
+        filter_beatmaps_by_collections: false,
         merge_collection_names: false,
         selected_collection_keys: None,
     };

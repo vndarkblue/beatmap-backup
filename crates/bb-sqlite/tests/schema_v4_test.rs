@@ -25,8 +25,8 @@ fn test_t1_11_01_fresh_db_schema_version_is_4() {
         )
         .unwrap();
 
-    assert_eq!(version, "5");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 5);
+    assert_eq!(version, "6");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn test_t1_11_02_migration_from_v3_to_v4_preserves_data() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, "5");
+    assert_eq!(version, "6");
 
     // Verify existing data preserved
     let title: String = conn
@@ -182,7 +182,7 @@ fn test_t1_11_05_migration_idempotency() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, "5");
+    assert_eq!(version, "6");
 }
 
 #[test]

@@ -147,7 +147,19 @@
               </UiButton>
             </span>
           </UiTooltip>
+          <UiButton
+            v-if="syncStatus.notFound > 0"
+            variant="tonal"
+            size="sm"
+            :disabled="!canTriggerSync"
+            @click="$emit('retry-not-found')"
+          >
+            {{ $t('backup.collection.retryNotFound') }}
+          </UiButton>
         </div>
+        <p v-if="isSyncCoolingDown" class="mb-2 text-sm text-ink-muted">
+          {{ $t('backup.collection.rateLimitedCooldown', { seconds: syncCooldownRemainingSeconds }) }}
+        </p>
 
         <!-- Status Metrics Bar: Placed cleanly above the table card -->
         <div class="mb-2 flex items-center justify-end px-1">
@@ -368,6 +380,7 @@ const emit = defineEmits<{
   (e: 'toggle-select-all', val: boolean | null): void
   (e: 'set-sort', key: 'name' | 'maps' | 'source'): void
   (e: 'sync-missing'): void
+  (e: 'retry-not-found'): void
   (e: 'export'): void
 }>()
 

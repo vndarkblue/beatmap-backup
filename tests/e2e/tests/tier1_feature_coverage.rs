@@ -53,6 +53,7 @@ fn test_tier1_bbak_manifest_serialization_and_inspection() {
         ],
         collections: vec![BbakCollectionItem {
             name: "Favorites".to_string(),
+            source: None,
             md5_list: vec![
                 "0123456789abcdef0123456789abcdef".to_string(),
                 "fedcba9876543210fedcba9876543210".to_string(),

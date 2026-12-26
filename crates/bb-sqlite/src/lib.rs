@@ -1,5 +1,6 @@
 //! `bb-sqlite`: Local SQLite WAL index, relevance filter, and facet stats engine.
 
+pub mod collection_repo;
 pub mod error;
 pub mod filter_query;
 pub mod normalize;
@@ -9,6 +10,11 @@ pub mod skins_repo;
 pub mod stats;
 pub mod upsert;
 
+pub use collection_repo::{
+    clear_not_found_md5_resolutions, list_source_collections_with_counts,
+    query_resolved_set_ids_for_md5s, replace_source_collections, upsert_md5_resolution,
+    Md5ResolutionEntry, Md5ResolutionStatus, StoredCollectionWithCounts,
+};
 pub use error::SqliteError;
 pub use filter_query::{
     filter_beatmaps, filter_beatmapsets, filter_beatmapsets as filter_query_beatmapsets,

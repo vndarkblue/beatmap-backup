@@ -111,8 +111,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
   const effectiveCollectionCount = computed(() => {
     const currentKeySet = new Set(deps.collections.value.map((c) => c.key))
     const validSelected = deps.selectedCollectionKeys.value.filter((k) => currentKeySet.has(k))
-    if (validSelected.length > 0) return validSelected.length
-    return deps.collections.value.length
+    return validSelected.length
   })
 
   const canRunUnifiedExport = computed(() => {
@@ -328,14 +327,13 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
         const response = await window.electronAPI.backup.export({
           stable: deps.stableBackup.value,
           lazer: deps.lazerBackup.value,
+          includeBeatmaps: includeBeatmaps.value,
+          filterBeatmapsByCollections: false,
           backupOnlineIds:
             (includeBeatmaps.value && deps.backupOnlineIds.value) || includeCollections.value,
           backupLocalBeatmaps: false,
           backupByCollection: includeCollections.value,
-          selectedCollections:
-            includeCollections.value && deps.selectedCollectionKeys.value.length > 0
-              ? [...deps.selectedCollectionKeys.value]
-              : undefined,
+          selectedCollections: includeCollections.value ? [...deps.selectedCollectionKeys.value] : undefined,
           collectionMergeMode:
             canMergeDuplicates.value && deps.mergeCollectionNames.value ? 'merge' : 'split'
         })
@@ -385,7 +383,8 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
         },
         sourceClient,
         includeBeatmaps: includeBeatmaps.value,
-        backupOnlineIds: deps.backupOnlineIds.value,
+        filterBeatmapsByCollections: false,
+        backupOnlineIds: (includeBeatmaps.value && deps.backupOnlineIds.value) || includeCollections.value,
         backupLocalBeatmaps: deps.backupLocalBeatmaps.value,
         packageAllBeatmaps: false,
         backupSelectedMapReplays: includeScores.value,
@@ -398,11 +397,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
           : null,
         includeCollections: includeCollections.value,
         mergeCollectionNames: canMergeDuplicates.value ? deps.mergeCollectionNames.value : false,
-        selectedCollectionKeys: includeCollections.value
-          ? deps.selectedCollectionKeys.value.length > 0
-            ? deps.selectedCollectionKeys.value
-            : null
-          : null
+        selectedCollectionKeys: includeCollections.value ? [...deps.selectedCollectionKeys.value] : null
       }
 
       const result = await window.electronAPI.multiBackup.runUnified(request)

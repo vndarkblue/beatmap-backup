@@ -1,8 +1,12 @@
-use super::query_helpers::{append_collection_where_clause, append_source_where_clause};
+use super::query_helpers::{
+    append_collection_where_clause, append_source_where_clause,
+    resolve_collection_missing_online_set_ids,
+};
 use crate::state::AppState;
 use bb_core::error::{ErrorCode, IpcError};
 use bb_core::models::backup::{BackupEstimateDto, BackupEstimateOptions};
 use bb_core::models::settings::AppSettings;
+use std::collections::HashSet;
 use std::path::Path;
 use tauri::State;
 
@@ -124,11 +128,14 @@ pub fn compute_backup_estimate(
     let mut online_diff_count = 0u64;
     let mut local_count = 0usize;
     let mut local_bytes = 0u64;
+    let mut included_ids = HashSet::new();
     let include_osz = options.backup_local_beatmaps || options.package_all_beatmaps;
 
-    for row in rows.flatten() {
-        let (id, has_local_diff, diff_count, disk_size, folder_name, data_source) = row;
+    for row in rows {
+        let (id, has_local_diff, diff_count, disk_size, folder_name, data_source) =
+            row.map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
         if id > 0 {
+            included_ids.insert(id);
             online_count += 1;
             online_diff_count += diff_count;
         }
@@ -147,6 +154,17 @@ pub fn compute_backup_estimate(
                 local_bytes = local_bytes.saturating_add(bytes);
             }
         }
+    }
+
+    if options.backup_by_collection && options.backup_online_ids {
+        let extra = resolve_collection_missing_online_set_ids(
+            conn,
+            Some(options.stable),
+            Some(options.lazer),
+            options.selected_collections.as_deref(),
+            &included_ids,
+        )?;
+        online_count += extra.len();
     }
 
     let online_bytes = if options.backup_online_ids {

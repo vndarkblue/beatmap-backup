@@ -78,7 +78,7 @@ pub fn get_library_stats(conn: &Connection) -> Result<LibraryStats, SqliteError>
     let total_beatmaps: usize =
         conn.query_row("SELECT COUNT(*) FROM beatmaps", [], |r| r.get(0))?;
     let total_collections: usize = conn.query_row(
-        "SELECT COUNT(DISTINCT collection_name) FROM collection_map_cache",
+        "SELECT COUNT(DISTINCT collection_name) FROM collection_catalog",
         [],
         |r| r.get(0),
     )?;

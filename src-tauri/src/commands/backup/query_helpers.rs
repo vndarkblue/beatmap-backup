@@ -1,6 +1,6 @@
 use bb_core::error::{ErrorCode, IpcError};
 use bb_core::models::backup::BbakCollectionItem;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 pub(crate) fn append_source_where_clause(
     stable: Option<bool>,
@@ -77,84 +77,65 @@ pub(crate) fn query_grouped_collections(
     selected_collections: Option<&[String]>,
     merge_by_name: bool,
 ) -> Result<Vec<BbakCollectionItem>, IpcError> {
-    let mut coll_where = Vec::new();
-    let mut coll_params: Vec<rusqlite::types::Value> = Vec::new();
-
-    match (stable, lazer) {
-        (Some(true), Some(false)) => {
-            coll_where.push("c.collection_source = 'stable'".to_string());
-        }
-        (Some(false), Some(true)) => {
-            coll_where.push("c.collection_source = 'lazer'".to_string());
-        }
-        _ => {}
+    use bb_core::models::backup::{disambiguate_collection_items, CollectionExportSource};
+    if selected_collections.is_some_and(<[String]>::is_empty) {
+        return Ok(Vec::new());
     }
-
-    if let Some(keys) = selected_collections {
-        if keys.is_empty() {
-            return Ok(Vec::new());
+    let mut grouped: Vec<BbakCollectionItem> = Vec::new();
+    for (source, enabled, export_source) in [
+        ("stable", stable, CollectionExportSource::Stable),
+        ("lazer", lazer, CollectionExportSource::Lazer),
+    ] {
+        if enabled == Some(false) {
+            continue;
         }
-        let mut sub_conds = Vec::with_capacity(keys.len());
-        for key in keys {
-            let (src_opt, name) = parse_collection_key(key);
-            if let Some(src) = src_opt {
-                sub_conds.push("(c.collection_source = ? AND c.collection_name = ?)".to_string());
-                coll_params.push(rusqlite::types::Value::Text(src.to_string()));
-                coll_params.push(rusqlite::types::Value::Text(name.to_string()));
-            } else {
-                sub_conds.push("c.collection_name = ?".to_string());
-                coll_params.push(rusqlite::types::Value::Text(name.to_string()));
+        let cols = bb_sqlite::list_source_collections_with_counts(conn, source)
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        for col in cols {
+            if selected_collections.is_some_and(|keys| {
+                !keys.iter().any(|key| {
+                    let (src, name) = parse_collection_key(key);
+                    name == col.name && src.is_none_or(|s| s == source)
+                })
+            }) {
+                continue;
             }
-        }
-        coll_where.push(format!("({})", sub_conds.join(" OR ")));
-    }
-
-    let where_sql = if coll_where.is_empty() {
-        String::new()
-    } else {
-        format!("WHERE {}", coll_where.join(" AND "))
-    };
-    let sql = format!(
-        "SELECT c.collection_name, c.collection_source, c.md5 FROM collection_map_cache c {where_sql} ORDER BY c.collection_name ASC, c.collection_source ASC"
-    );
-    let mut stmt = conn
-        .prepare(&sql)
-        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
-
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(coll_params.iter()), |r| {
-            let name: String = r.get(0)?;
-            let src: String = r.get(1)?;
-            let md5: String = r.get(2)?;
-            Ok((name, src, md5))
-        })
-        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
-
-    let mut grouped: Vec<(String, Vec<String>, HashSet<String>)> = Vec::new();
-    let mut key_to_idx: HashMap<String, usize> = HashMap::new();
-
-    for row in rows.flatten() {
-        let (name, src, md5) = row;
-        let group_key = if merge_by_name {
-            name.clone()
-        } else {
-            format!("{src}:{name}")
-        };
-        let idx = if let Some(&i) = key_to_idx.get(&group_key) {
-            i
-        } else {
-            let i = grouped.len();
-            grouped.push((name, Vec::new(), HashSet::new()));
-            key_to_idx.insert(group_key, i);
-            i
-        };
-        if grouped[idx].2.insert(md5.clone()) {
-            grouped[idx].1.push(md5);
+            if merge_by_name {
+                if let Some(existing) = grouped.iter_mut().find(|c| c.name == col.name) {
+                    if existing.source != Some(export_source) {
+                        existing.source = Some(CollectionExportSource::Both);
+                    }
+                    let mut seen: HashSet<_> = existing.md5_list.iter().cloned().collect();
+                    existing
+                        .md5_list
+                        .extend(col.md5_list.into_iter().filter(|m| seen.insert(m.clone())));
+                    continue;
+                }
+            }
+            grouped.push(BbakCollectionItem {
+                name: col.name,
+                source: Some(export_source),
+                md5_list: col.md5_list,
+            });
         }
     }
+    Ok(disambiguate_collection_items(grouped))
+}
 
-    Ok(grouped
+/// Resolve set IDs for the selected collections, excluding IDs already included.
+pub(crate) fn resolve_collection_missing_online_set_ids(
+    conn: &rusqlite::Connection,
+    stable: Option<bool>,
+    lazer: Option<bool>,
+    selected_collections: Option<&[String]>,
+    already_included_set_ids: &HashSet<i64>,
+) -> Result<Vec<i64>, IpcError> {
+    let cols = query_grouped_collections(conn, stable, lazer, selected_collections, false)?;
+    let md5s: Vec<_> = cols.into_iter().flat_map(|c| c.md5_list).collect();
+    let ids = bb_sqlite::query_resolved_set_ids_for_md5s(conn, &md5s)
+        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+    Ok(ids
         .into_iter()
-        .map(|(name, md5_list, _)| BbakCollectionItem { name, md5_list })
+        .filter(|id| !already_included_set_ids.contains(id))
         .collect())
 }

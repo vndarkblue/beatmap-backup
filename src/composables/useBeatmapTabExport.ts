@@ -190,6 +190,7 @@ export function useBeatmapTabExport(deps: UseBeatmapTabExportDeps) {
           selectedSkinIds: null,
           includeCollections: false,
           mergeCollectionNames: false,
+          filterBeatmapsByCollections: false,
           selectedCollectionKeys: null
         }
 

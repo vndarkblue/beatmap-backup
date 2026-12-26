@@ -3,7 +3,7 @@ use crate::normalize::register_normalize_function;
 use rusqlite::Connection;
 
 /// Current database schema version.
-pub const CURRENT_SCHEMA_VERSION: i32 = 5;
+pub const CURRENT_SCHEMA_VERSION: i32 = 6;
 
 /// Initializes SQLite database settings, registers scalar functions, and runs schema migrations.
 ///
@@ -306,6 +306,36 @@ fn run_migrations(conn: &Connection, current_version: i32) -> Result<(), SqliteE
                 "ALTER TABLE beatmapsets ADD COLUMN disk_size_bytes INTEGER DEFAULT NULL;",
             )?;
         }
+    }
+
+    if current_version < 6 {
+        conn.execute_batch("SAVEPOINT migration_v6")?;
+        let migration = (|| -> Result<(), SqliteError> {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS collection_catalog (
+                    collection_name TEXT NOT NULL, collection_source TEXT NOT NULL,
+                    PRIMARY KEY (collection_name, collection_source));
+                 CREATE TABLE IF NOT EXISTS collection_map_cache (
+                    collection_name TEXT NOT NULL, collection_source TEXT NOT NULL,
+                    md5 TEXT NOT NULL, PRIMARY KEY (collection_name, collection_source, md5));
+                 INSERT OR IGNORE INTO collection_catalog
+                    SELECT DISTINCT collection_name, collection_source FROM collection_map_cache;
+                 CREATE TABLE IF NOT EXISTS md5_resolution_cache (
+                    md5 TEXT PRIMARY KEY, status TEXT NOT NULL, beatmapset_id INTEGER,
+                    beatmap_id INTEGER, checked_at INTEGER NOT NULL,
+                    CHECK ((status = 'resolved' AND beatmapset_id IS NOT NULL AND beatmapset_id > 0)
+                        OR (status = 'not_found' AND beatmapset_id IS NULL)));
+                 CREATE INDEX IF NOT EXISTS idx_md5_resolution_status ON md5_resolution_cache(status);",
+            )?;
+            set_meta(conn, "schema_version", "6")?;
+            Ok(())
+        })();
+        if let Err(error) = migration {
+            conn.execute_batch("ROLLBACK TO migration_v6; RELEASE migration_v6")?;
+            return Err(error);
+        }
+        conn.execute_batch("RELEASE migration_v6")?;
+        return Ok(());
     }
 
     // Update version in meta table

@@ -1,5 +1,5 @@
 import { commands, events } from '@/bindings/tauri'
-import type { ClientSourceType, CollectionSource } from '@/bindings/tauri'
+import type { ClientSourceType, CollectionInfo, CollectionSource } from '@/bindings/tauri'
 import { getBackupTimestamp, subscribeTauriEvent, unwrap } from '@/bridge/mappers'
 import type {
   CollectionPreviewItem,
@@ -17,83 +17,49 @@ export function createBackupBridge(): ElectronApi['backup'] {
     previewCollections: async (
       options: PreviewCollectionOptions
     ): Promise<CollectionPreviewResult> => {
-      const rawCollections: CollectionPreviewItem[] = []
+      const raw: CollectionInfo[] = []
       const errors: { stable?: string; lazer?: string } = {}
-      if (options.stable) {
+      for (const source of ['stable', 'lazer'] as const) {
+        if (!options[source]) continue
         try {
-          const list = await unwrap(commands.getCollections('stable' as CollectionSource))
-          for (const c of list) {
-            rawCollections.push({
-              key: `stable:${c.name}`,
-              name: c.name,
-              source: 'stable',
-              mapCount: c.beatmapCount,
-              resolvedCount: Math.max(0, c.beatmapCount - c.missingCount),
-              pendingCount: 0,
-              apiNotFoundCount: 0,
-              missingLocalCount: c.missingCount
-            })
-          }
+          raw.push(...await unwrap(commands.getCollections(source as CollectionSource)))
         } catch (e) {
-          errors.stable = e instanceof Error ? e.message : String(e)
-          console.warn('Failed to read stable collections:', e)
+          errors[source] = e instanceof Error ? e.message : String(e)
         }
       }
-      if (options.lazer) {
-        try {
-          const list = await unwrap(commands.getCollections('lazer' as CollectionSource))
-          for (const c of list) {
-            rawCollections.push({
-              key: `lazer:${c.name}`,
-              name: c.name,
-              source: 'lazer',
-              mapCount: c.beatmapCount,
-              resolvedCount: Math.max(0, c.beatmapCount - c.missingCount),
-              pendingCount: 0,
-              apiNotFoundCount: 0,
-              missingLocalCount: c.missingCount
-            })
-          }
-        } catch (e) {
-          errors.lazer = e instanceof Error ? e.message : String(e)
-          console.warn('Failed to read lazer collections:', e)
-        }
+      type Group = { name: string; source: CollectionPreviewItem['source']; maps: Set<string>; local: Set<string>; online: Set<string>; missing: Set<string>; pending: Set<string> }
+      const groups = new Map<string, Group>()
+      for (const c of raw) {
+        const key = options.mergeMode === 'merge' ? c.name : `${c.source}:${c.name}`
+        let g = groups.get(key)
+        if (!g) {
+          g = { name: c.name, source: c.source, maps: new Set(), local: new Set(), online: new Set(), missing: new Set(), pending: new Set() }
+          groups.set(key, g)
+        } else if (g.source !== c.source) g.source = 'both'
+        const remote = new Set([...(c.resolvedOnlineMd5s ?? []), ...(c.notFoundMd5s ?? []), ...(c.pendingMd5s ?? [])])
+        for (const m of c.md5List) { g.maps.add(m); if (!remote.has(m)) g.local.add(m) }
+        for (const m of c.resolvedOnlineMd5s ?? []) g.online.add(m)
+        for (const m of c.notFoundMd5s ?? []) g.missing.add(m)
+        for (const m of c.pendingMd5s ?? []) g.pending.add(m)
       }
-
-      let collections: CollectionPreviewItem[] = rawCollections
-      if (options.mergeMode === 'merge' && options.stable && options.lazer) {
-        const mergedMap = new Map<string, CollectionPreviewItem>()
-        for (const item of rawCollections) {
-          const existing = mergedMap.get(item.name)
-          if (!existing) {
-            mergedMap.set(item.name, { ...item })
-          } else {
-            existing.key = `both:${item.name}`
-            existing.source = 'both'
-            existing.mapCount += item.mapCount
-            existing.resolvedCount += item.resolvedCount
-            existing.pendingCount += item.pendingCount
-            existing.apiNotFoundCount += item.apiNotFoundCount
-            existing.missingLocalCount += item.missingLocalCount
-          }
-        }
-        collections = Array.from(mergedMap.values())
+      const allResolved = new Set<string>(), allMissing = new Set<string>(), allPending = new Set<string>(), all404 = new Set<string>()
+      const collections: CollectionPreviewItem[] = []
+      for (const g of groups.values()) {
+        const online = [...g.online].filter(m => !g.local.has(m))
+        const notFound = [...g.missing].filter(m => !g.local.has(m) && !g.online.has(m))
+        const pending = [...g.pending].filter(m => !g.local.has(m) && !g.online.has(m) && !g.missing.has(m))
+        for (const m of [...g.local, ...online]) allResolved.add(m)
+        for (const m of [...online, ...notFound, ...pending]) allMissing.add(m)
+        for (const m of notFound) all404.add(m)
+        for (const m of pending) allPending.add(m)
+        collections.push({ key: `${g.source}:${g.name}`, name: g.name, source: g.source,
+          mapCount: g.maps.size, resolvedCount: g.local.size + online.length,
+          pendingCount: pending.length, apiNotFoundCount: notFound.length,
+          missingLocalCount: online.length + notFound.length + pending.length })
       }
-
-      return {
-        success: true,
-        collections,
-        errors: Object.keys(errors).length > 0 ? errors : undefined,
-        syncStatus: {
-          pending: 0,
-          resolved: collections.reduce((acc, c) => acc + c.resolvedCount, 0),
-          notFound: 0,
-          failed: 0,
-          missingLocal: collections.reduce((acc, c) => acc + c.missingLocalCount, 0),
-          lastRunAt: Date.now(),
-          running: false
-        }
-      }
+      return { success: true, collections, errors: Object.keys(errors).length ? errors : undefined,
+        syncStatus: { pending: allPending.size, resolved: allResolved.size, notFound: all404.size,
+          failed: 0, missingLocal: allMissing.size, lastRunAt: Date.now(), running: false } }
     },
     estimate: async (options: ExportDataOptions): Promise<ExportEstimateResult> => {
       const res = await unwrap(
@@ -126,10 +92,7 @@ export function createBackupBridge(): ElectronApi['backup'] {
         }
       }
 
-      const selectedCollections =
-        options.backupByCollection && options.selectedCollections
-          ? options.selectedCollections
-          : null
+      const selectedCollections = options.backupByCollection ? (options.selectedCollections ?? null) : null
       const mergeCollectionNames = options.collectionMergeMode !== 'split'
       const sourceClient: ClientSourceType =
         options.stable && options.lazer
@@ -161,7 +124,8 @@ export function createBackupBridge(): ElectronApi['backup'] {
               filePath: picked
             },
             sourceClient,
-            includeBeatmaps: !!options.backupOnlineIds,
+            includeBeatmaps: options.includeBeatmaps ?? !!options.backupOnlineIds,
+            filterBeatmapsByCollections: options.filterBeatmapsByCollections ?? !!options.backupByCollection,
             backupOnlineIds: !!options.backupOnlineIds,
             backupLocalBeatmaps: false,
             packageAllBeatmaps: false,
@@ -201,7 +165,8 @@ export function createBackupBridge(): ElectronApi['backup'] {
             parentDirectory: pickedDir
           },
           sourceClient,
-          includeBeatmaps: true,
+          includeBeatmaps: options.includeBeatmaps ?? true,
+          filterBeatmapsByCollections: options.filterBeatmapsByCollections ?? !!options.backupByCollection,
           backupOnlineIds: !!options.backupOnlineIds,
           backupLocalBeatmaps: true,
           packageAllBeatmaps: !!options.packageAllBeatmaps,
@@ -248,13 +213,10 @@ export function createBackupBridge(): ElectronApi['backup'] {
       }
     },
     onLocalExportProgress: (listener: (progress: LocalExportProgress) => void) =>
-      subscribeTauriEvent(events.exportProgressEvent, (p) => {
-        listener({
-          current: p.current,
-          total: p.total,
-          percent: p.total > 0 ? (p.current / p.total) * 100 : 0,
-          currentBeatmap: p.currentFilename
-        })
+      subscribeTauriEvent(events.multiBackupProgressEvent, (p) => {
+        if (p.stage !== 'beatmaps') return
+        listener({ current: p.current, total: p.total,
+          percent: p.total > 0 ? (p.current / p.total) * 100 : 0, currentBeatmap: p.itemName })
       })
   }
 }

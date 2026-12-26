@@ -81,7 +81,7 @@ fn load_source_counts(conn: &rusqlite::Connection, prefix: &str) -> SourceCounts
         counts.collection_count = query_positive_count(
             conn,
             &format!(
-                "SELECT COUNT(DISTINCT collection_name) FROM collection_map_cache WHERE collection_source = '{prefix}'"
+                "SELECT COUNT(DISTINCT collection_name) FROM collection_catalog WHERE collection_source = '{prefix}'"
             ),
         );
     }

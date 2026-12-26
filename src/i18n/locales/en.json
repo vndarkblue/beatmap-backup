@@ -191,6 +191,8 @@
       "mergeByName": "Merge collections with the same name",
       "syncNow": "Resolve missing beatmaps",
       "syncTooltip": "Look up online Beatmapset IDs for missing collection beatmaps.",
+      "retryNotFound": "Retry not found",
+      "rateLimitedCooldown": "Rate limited. Try again in {seconds}s",
       "secondsShort": "s",
       "loading": "Loading collections...",
       "empty": "No collections found for selected sources.",

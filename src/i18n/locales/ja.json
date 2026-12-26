@@ -191,6 +191,8 @@
       "mergeByName": "同名のコレクションを統合",
       "syncNow": "不足譜面を同期",
       "syncTooltip": "ローカルにない譜面のBeatmapset IDを照会します。",
+      "retryNotFound": "見つからない項目を再試行",
+      "rateLimitedCooldown": "制限中です。{seconds}秒後に再試行してください",
       "secondsShort": "秒",
       "loading": "コレクションを読み込み中...",
       "empty": "コレクションが見つかりません",

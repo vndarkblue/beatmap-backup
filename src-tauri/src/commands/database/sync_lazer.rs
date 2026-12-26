@@ -10,7 +10,7 @@ use bb_core::models::settings::AppSettings;
 use bb_core::status::status_from_lazer_int;
 use bb_fs::process::ensure_osu_client_not_running;
 use bb_osu_db::lazer_realm::{resolve_lazer_storage_dir, LazerDatabaseReader, SidecarRealmReader};
-use bb_sqlite::{set_meta, sync_collection_cache, upsert_beatmapsets};
+use bb_sqlite::{replace_source_collections, set_meta, upsert_beatmapsets};
 use std::path::{Path, PathBuf};
 use tauri::State;
 
@@ -152,11 +152,13 @@ pub fn sync_lazer_with_reader(
 
     let upsert_res = upsert_beatmapsets(conn, &sets, &maps).map_err(|e| e.into_ipc_error())?;
 
-    let mut collections_synced = 0;
-    for c in lazer_data.collections {
-        let _ = sync_collection_cache(conn, &c.name, "lazer", &c.beatmap_md5_hashes);
-        collections_synced += 1;
-    }
+    let collections: Vec<_> = lazer_data
+        .collections
+        .into_iter()
+        .map(|c| (c.name, c.beatmap_md5_hashes))
+        .collect();
+    let collections_synced =
+        replace_source_collections(conn, "lazer", &collections).map_err(|e| e.into_ipc_error())?;
 
     let now_str = chrono::Utc::now().to_rfc3339();
     let _ = set_meta(conn, "lazer_beatmap_count", &maps_count.to_string());

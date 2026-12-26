@@ -14,7 +14,7 @@ export function createDatabaseBridge(): ElectronApi['database'] {
       const stats = await unwrap(commands.getLibraryStats())
       const settings = await unwrap(commands.getSettings())
       return {
-        schemaVersion: 5,
+        schemaVersion: 6,
         totals: {
           beatmapsets: stats.totalBeatmapsets,
           beatmaps: stats.totalBeatmaps,
@@ -97,33 +97,16 @@ export function createDatabaseBridge(): ElectronApi['database'] {
       await unwrap(commands.clearDatabase())
       return { success: true }
     },
-    syncCollections: async (): Promise<ManualSyncResult> => {
+    syncCollections: async (options): Promise<ManualSyncResult> => {
       try {
-        const res = await unwrap(commands.syncMissingCollectionMaps())
-        if (res.rateLimited) {
-          return {
-            success: false,
-            executed: false,
-            reason: 'cooldown',
-            retryAfterMs: res.retryAfterMs ?? 60_000
-          }
+        const res = await unwrap(commands.syncMissingCollectionMaps(options ?? null))
+        const status = {
+          pending: Math.max(0, res.missingLocalCount - res.resolvedCount - res.notFoundCount),
+          resolved: res.resolvedCount, notFound: res.notFoundCount, failed: res.failedCount,
+          missingLocal: res.missingLocalCount, lastRunAt: Date.now(), running: false
         }
-        return {
-          success: true,
-          executed: true,
-          status: {
-            pending: Math.max(
-              0,
-              res.missingLocalCount - res.resolvedCount - res.notFoundCount
-            ),
-            resolved: res.resolvedCount,
-            notFound: res.notFoundCount,
-            failed: res.failedCount,
-            missingLocal: res.missingLocalCount,
-            lastRunAt: Date.now(),
-            running: false
-          }
-        }
+        return { success: true, executed: true, status,
+          ...(res.rateLimited ? { reason: 'cooldown' as const, retryAfterMs: res.retryAfterMs ?? 60_000 } : {}) }
       } catch (err) {
         return {
           success: false,

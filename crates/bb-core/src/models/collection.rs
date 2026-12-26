@@ -37,7 +37,31 @@ pub struct CollectionInfo {
     pub beatmap_count: usize,
     pub beatmapset_count: usize,
     pub missing_count: usize,
+    #[serde(default)]
+    pub resolved_online_count: usize,
+    #[serde(default)]
+    pub not_found_count: usize,
+    #[serde(default)]
+    pub pending_count: usize,
+    #[serde(default)]
+    pub resolved_online_md5s: Vec<String>,
+    #[serde(default)]
+    pub not_found_md5s: Vec<String>,
+    #[serde(default)]
+    pub pending_md5s: Vec<String>,
     pub md5_list: Vec<String>,
+}
+
+/// Scope options for `sync_missing_collection_maps` (`FR-01` / Q3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionSyncOptions {
+    #[serde(default)]
+    pub retry_not_found: bool,
+    #[serde(default)]
+    pub sources: Option<Vec<CollectionSource>>,
+    #[serde(default)]
+    pub selected_collection_keys: Option<Vec<String>>,
 }
 
 /// Input payload for creating or saving collections.

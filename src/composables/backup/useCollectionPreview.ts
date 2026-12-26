@@ -1,4 +1,4 @@
-import { ref, computed, type Ref, type ComputedRef } from 'vue'
+import { ref, computed, watch, type Ref, type ComputedRef } from 'vue'
 import type { CollectionItem } from '@/composables/useBackupWorkflow'
 import {
   loadPreviewSnapshotFromStorage,
@@ -33,6 +33,11 @@ export function useCollectionPreview(deps: UseCollectionPreviewDeps) {
 
   const collections = ref<CollectionItem[]>([])
   const selectedCollectionKeys = ref<string[]>([])
+  let hasUserExplicitlyCleared = false
+  watch(selectedCollectionKeys, (next, previous) => {
+    if (next.length > 0) hasUserExplicitlyCleared = false
+    else if (previous.length > 0 && collections.value.length > 0) hasUserExplicitlyCleared = true
+  }, { flush: 'sync' })
   const collectionReadErrors = ref<{ stable?: string; lazer?: string }>({})
   const sortKey = ref<'name' | 'maps' | 'source'>('name')
   const sortDir = ref<'asc' | 'desc'>('asc')
@@ -95,6 +100,10 @@ export function useCollectionPreview(deps: UseCollectionPreviewDeps) {
     collections.value = nextCollections
     syncStatus.value = nextSyncStatus
 
+    if (hasUserExplicitlyCleared && prevSelectedKeys.size === 0) {
+      selectedCollectionKeys.value = []
+      return
+    }
     if (wasAllSelected || prevSelectedKeys.size === 0) {
       selectedCollectionKeys.value = nextCollections.map((item) => item.key)
       return
@@ -234,14 +243,20 @@ export function useCollectionPreview(deps: UseCollectionPreviewDeps) {
     }
   }
 
-  const syncMissingNow = async (): Promise<void> => {
+  const syncMissingNow = async (retryNotFound = false): Promise<void> => {
     if (!canTriggerSync.value) return
     try {
       isSyncing.value = true
-      const syncResponse = await window.electronAPI.database.syncCollections()
+      const sources: Array<'stable' | 'lazer'> = []
+      if (deps.stableBackup.value) sources.push('stable')
+      if (deps.lazerBackup.value) sources.push('lazer')
+      const syncResponse = await window.electronAPI.database.syncCollections(
+        retryNotFound ? { retryNotFound: true, sources, selectedCollectionKeys: [...selectedCollectionKeys.value] } : undefined
+      )
       if (!syncResponse.success) {
         throw new Error(syncResponse.error || deps.t('backup.error'))
       }
+      nowMs.value = Date.now()
       if (syncResponse.reason === 'cooldown' && typeof syncResponse.retryAfterMs === 'number') {
         syncCooldownUntil.value = Date.now() + syncResponse.retryAfterMs
       } else {
@@ -259,7 +274,12 @@ export function useCollectionPreview(deps: UseCollectionPreviewDeps) {
     }
   }
 
+  const retryNotFoundNow = async (): Promise<void> => {
+    await syncMissingNow(true)
+  }
+
   const toggleSelectAllCollections = (value: boolean | null): void => {
+    hasUserExplicitlyCleared = !value
     selectedCollectionKeys.value = value ? collections.value.map((item) => item.key) : []
   }
 
@@ -312,6 +332,7 @@ export function useCollectionPreview(deps: UseCollectionPreviewDeps) {
     scheduleCollectionPreviewLoad,
     updateCooldownTicker,
     syncMissingNow,
+    retryNotFoundNow,
     toggleSelectAllCollections,
     setSort,
     getSortIndicator,

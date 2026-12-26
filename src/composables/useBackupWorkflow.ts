@@ -71,6 +71,7 @@ export interface UseBackupWorkflowReturn {
   getSourceLabel: (source: CollectionItem['source']) => string
   toggleSelectAllCollections: (value: boolean | null) => void
   syncMissingNow: () => Promise<void>
+  retryNotFoundNow: () => Promise<void>
   handleExport: () => Promise<void>
   handleCollectionExport: () => Promise<void>
   initialize: () => void
@@ -150,6 +151,7 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
         backupOnlineIds: collectionBackupOnlineIds.value,
         backupLocalBeatmaps: collectionBackupLocalBeatmaps.value,
         backupByCollection: true,
+        filterBeatmapsByCollections: true,
         collectionMergeMode: mergeMode.value,
         selectedCollections: [...preview.selectedCollectionKeys.value]
       })
@@ -400,6 +402,7 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
         backupOnlineIds: collectionBackupOnlineIds.value,
         backupLocalBeatmaps: collectionBackupLocalBeatmaps.value,
         backupByCollection: true,
+        filterBeatmapsByCollections: true,
         collectionMergeMode: mergeMode.value,
         selectedCollections: [...preview.selectedCollectionKeys.value]
       })
@@ -499,6 +502,7 @@ export function useBackupWorkflow(): UseBackupWorkflowReturn {
     getSourceLabel: preview.getSourceLabel,
     toggleSelectAllCollections: preview.toggleSelectAllCollections,
     syncMissingNow: preview.syncMissingNow,
+    retryNotFoundNow: preview.retryNotFoundNow,
     handleExport,
     handleCollectionExport,
     initialize,

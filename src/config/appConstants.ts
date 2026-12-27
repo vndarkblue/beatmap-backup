@@ -3,7 +3,8 @@ export const APP_ID = 'com.vndarkblue.beatmap-backup'
 
 export const GITHUB_CONFIG = {
   OWNER: 'vndarkblue',
-  REPO: 'beatmap-backup'
+  REPO: 'beatmap-backup',
+  NEXT_REPO: 'osu-backup'
 } as const
 
 export const WINDOW_CONFIG = {

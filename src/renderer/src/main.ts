@@ -54,12 +54,10 @@ import {
   mdiMinus,
   mdiWindowMaximize,
   mdiWindowRestore,
-  mdiSync,
   mdiInformationOutline,
   mdiEye,
   mdiEyeOff,
   mdiOpenInNew,
-  mdiServer,
   mdiFilterVariant
 } from '@mdi/js'
 
@@ -112,12 +110,10 @@ const appIconAliases = {
   windowMinimize: mdiMinus,
   windowMaximize: mdiWindowMaximize,
   windowRestore: mdiWindowRestore,
-  sync: mdiSync,
   informationOutline: mdiInformationOutline,
   eye: mdiEye,
   eyeOff: mdiEyeOff,
   openInNew: mdiOpenInNew,
-  server: mdiServer,
   filterVariant: mdiFilterVariant
 }
 
@@ -175,6 +171,12 @@ app.use(vuetify)
 app.use(router)
 app.use(i18n)
 app.mount('#app')
+
+// Preload the lightweight osu-extra icon font (3.8 KB) in the background
+// so game mode icons render immediately with no fallback square-box glitch.
+if ('fonts' in document) {
+  void document.fonts.load('16px osu-extra')
+}
 
 // Keep the boot-shell spinner up until the initial route component finishes
 // loading. Without this, the spinner disappears before Settings.vue (lazy)

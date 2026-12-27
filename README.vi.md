@@ -9,9 +9,10 @@ Beatmap Backup
 
 <div align="center">
 
-[![Release](https://img.shields.io/github/v/release/vndarkblue/beatmap-backup)](https://github.com/vndarkblue/beatmap-backup/releases/latest)
+[![Release](https://img.shields.io/github/v/release/vndarkblue/beatmap-backup?label=Release)](https://github.com/vndarkblue/beatmap-backup/releases/latest)
+[[![Downloads](https://img.shields.io/github/downloads/vndarkblue/beatmap-backup/total?label=Downloads)](https://github.com/vndarkblue/beatmap-backup/releases)
 [![CI](https://github.com/vndarkblue/beatmap-backup/actions/workflows/ci.yml/badge.svg)](https://github.com/vndarkblue/beatmap-backup/actions/workflows/ci.yml)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey)](#quick-start)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey?label=Platform)](#quick-start)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 [![electron](https://img.shields.io/badge/Electron-2B2E3A?logo=electron&logoColor=fff)](https://github.com/electron/electron)
@@ -34,6 +35,11 @@ Beatmap Backup
 </p>
 
 </div>
+
+> [!IMPORTANT]
+> Dự án hiện đang được viết lại bằng **Rust** nhằm cải thiện hiệu năng và xây dựng nền tảng cho các tính năng mới trong tương lai.
+>
+> Cho đến khi phiên bản mới sẵn sàng, phiên bản Electron hiện tại sẽ ở **chế độ bảo trì** — **không bổ sung tính năng mới**, chỉ phát hành các bản sửa lỗi. Người dùng từ phiên bản `v1.3.2` trở lên sẽ có thể nâng cấp mượt mà khi phiên bản mới ra mắt.
 
 ## ℹ️ Giới thiệu <a id="about"></a>
 

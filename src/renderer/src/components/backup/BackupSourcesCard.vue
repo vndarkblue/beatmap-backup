@@ -41,12 +41,28 @@
         ></v-switch>
         <v-switch
           v-model="backupLocalBeatmaps"
-          :label="$t('backup.content.localBeatmaps')"
           :lang="currentLocale"
           class="view-field pl-2"
           color="primary"
           hide-details
-        ></v-switch>
+        >
+          <template #label>
+            <div class="d-flex align-center ga-1">
+              <span>{{ $t('backup.content.localBeatmaps') }}</span>
+              <v-tooltip location="top">
+                <template #activator="{ props: actProps }">
+                  <v-icon
+                    v-bind="actProps"
+                    icon="$helpCircleOutline"
+                    size="16"
+                    color="medium-emphasis"
+                  />
+                </template>
+                <span :lang="currentLocale">{{ $t('backup.content.localBeatmapsTooltip') }}</span>
+              </v-tooltip>
+            </div>
+          </template>
+        </v-switch>
       </div>
     </div>
 

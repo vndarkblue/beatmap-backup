@@ -20,6 +20,18 @@ export function useDownloadSettings(): DownloadSettingsReturn {
   const noVideo = ref(false)
   const waitForDownloadsOnPause = ref(true)
 
+  function syncToMainSettings(): void {
+    if (typeof window === 'undefined') return
+    void window.electronAPI?.settings?.update({
+      downloadThreadCount: threadCount.value,
+      selectedMirrors: [...selectedSources.value],
+      removeFromStable: removeFromStable.value,
+      removeFromLazer: removeFromLazer.value,
+      noVideo: noVideo.value,
+      waitForDownloadsOnPause: waitForDownloadsOnPause.value
+    })
+  }
+
   function save(): void {
     localStorage.setItem(
       STORAGE_KEYS.DOWNLOAD_SETTINGS,
@@ -32,6 +44,7 @@ export function useDownloadSettings(): DownloadSettingsReturn {
         waitForDownloadsOnPause: waitForDownloadsOnPause.value
       })
     )
+    syncToMainSettings()
   }
 
   function load(): void {
@@ -47,6 +60,7 @@ export function useDownloadSettings(): DownloadSettingsReturn {
       removeFromLazer.value = s.removeFromLazer ?? false
       noVideo.value = s.noVideo ?? false
       waitForDownloadsOnPause.value = s.waitForDownloadsOnPause ?? true
+      syncToMainSettings()
     } catch {
       // Ignore malformed saved data
     }

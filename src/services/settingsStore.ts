@@ -1,6 +1,9 @@
 import { safeStorage } from 'electron'
 import Store from 'electron-store'
 
+export type ThemePreference = 'light' | 'dark'
+export type SupportedLocale = 'en' | 'vi' | 'ja'
+
 export interface Settings {
   osuStablePath: string
   osuStableSongsPath: string
@@ -11,10 +14,14 @@ export interface Settings {
   selectedMirrors: string[]
   waitForDownloadsOnPause: boolean
   downloadPath: string
-  queueAutoResume: boolean
   queueCheckpointIntervalMs: number
   maxCheckpointFileSizeMB: number
   beatconnectApiTokenEncrypted: string
+  theme: ThemePreference
+  locale: SupportedLocale
+  noVideo: boolean
+  removeFromStable: boolean
+  removeFromLazer: boolean
 }
 
 const defaultSettings: Settings = {
@@ -27,10 +34,14 @@ const defaultSettings: Settings = {
   selectedMirrors: [],
   waitForDownloadsOnPause: true,
   downloadPath: '',
-  queueAutoResume: true,
   queueCheckpointIntervalMs: 1500,
   maxCheckpointFileSizeMB: 20,
-  beatconnectApiTokenEncrypted: ''
+  beatconnectApiTokenEncrypted: '',
+  theme: 'light',
+  locale: 'en',
+  noVideo: false,
+  removeFromStable: false,
+  removeFromLazer: false
 }
 
 // @ts-ignore - Store type definition is incomplete in electron-store package
@@ -50,10 +61,14 @@ export const getSettings = (): Settings => {
     selectedMirrors: settingsStore.get('selectedMirrors', []),
     waitForDownloadsOnPause: settingsStore.get('waitForDownloadsOnPause', true),
     downloadPath: settingsStore.get('downloadPath', ''),
-    queueAutoResume: settingsStore.get('queueAutoResume', true),
     queueCheckpointIntervalMs: settingsStore.get('queueCheckpointIntervalMs', 1500),
     maxCheckpointFileSizeMB: settingsStore.get('maxCheckpointFileSizeMB', 20),
-    beatconnectApiTokenEncrypted: settingsStore.get('beatconnectApiTokenEncrypted', '')
+    beatconnectApiTokenEncrypted: settingsStore.get('beatconnectApiTokenEncrypted', ''),
+    theme: settingsStore.get('theme', 'light'),
+    locale: settingsStore.get('locale', 'en'),
+    noVideo: settingsStore.get('noVideo', false),
+    removeFromStable: settingsStore.get('removeFromStable', false),
+    removeFromLazer: settingsStore.get('removeFromLazer', false)
   }
 }
 
@@ -85,10 +100,6 @@ export const getOsuStablePath = (): string => {
   return settingsStore.get('osuStablePath', '')
 }
 
-export const getOsuStableSongsPath = (): string => {
-  return settingsStore.get('osuStableSongsPath', '')
-}
-
 export const getOsuLazerPath = (): string => {
   return settingsStore.get('osuLazerPath', '')
 }
@@ -105,40 +116,8 @@ export const setAutoDetectWarningDismissed = (dismissed: boolean): void => {
   settingsStore.set('autoDetectWarningDismissed', dismissed)
 }
 
-export const getDownloadThreadCount = (): number => {
-  return settingsStore.get('downloadThreadCount', 5)
-}
-
-export const setDownloadThreadCount = (count: number): void => {
-  settingsStore.set('downloadThreadCount', count)
-}
-
-export const getSelectedMirrors = (): string[] => {
-  return settingsStore.get('selectedMirrors', [])
-}
-
-export const setSelectedMirrors = (mirrors: string[]): void => {
-  settingsStore.set('selectedMirrors', mirrors)
-}
-
 export const getWaitForDownloadsOnPause = (): boolean => {
   return settingsStore.get('waitForDownloadsOnPause', true)
-}
-
-export const setWaitForDownloadsOnPause = (wait: boolean): void => {
-  settingsStore.set('waitForDownloadsOnPause', wait)
-}
-
-export const getDownloadPath = (): string => {
-  return settingsStore.get('downloadPath', '')
-}
-
-export const setDownloadPath = (path: string): void => {
-  settingsStore.set('downloadPath', path)
-}
-
-export const getQueueAutoResume = (): boolean => {
-  return settingsStore.get('queueAutoResume', true)
 }
 
 export const getQueueCheckpointIntervalMs = (): number => {

@@ -8,6 +8,7 @@ import { realmService } from '../realmService'
 import { DatabaseService } from '../database/databaseService'
 import { getStableDbPath } from '../database/stableImporter'
 import { isOsuProcessRunning } from '../processDetector'
+import { resolveStableFolderBeatmapsetId } from '../stableFolderScanner'
 import { OsuDBParser } from 'osu-db-parser'
 import type { DownloadOptions } from './types'
 
@@ -97,6 +98,13 @@ export async function getExistingBeatmapsetIds(options: DownloadOptions): Promis
       }
     } else {
       // Fallback to direct reading if SQLite has not synced stable beatmaps yet
+      const stableProc = await isOsuProcessRunning('stable')
+      if (stableProc.running) {
+        throw new Error(
+          'Failed to read existing maps from osu!stable: osu!stable is currently running. Please close the game or sync database in Settings first.'
+        )
+      }
+
       try {
         const osuStablePath = getOsuStablePath()
         if (!osuStablePath) {
@@ -120,10 +128,9 @@ export async function getExistingBeatmapsetIds(options: DownloadOptions): Promis
           if (fs.existsSync(songsPath)) {
             const folders = fs.readdirSync(songsPath)
             for (const folder of folders) {
-              const match = folder.match(/^(\d+)\s/)
-              if (match) {
-                const id = parseInt(match[1])
-                if (!isNaN(id)) existingIds.add(id)
+              const id = resolveStableFolderBeatmapsetId(songsPath, folder)
+              if (id !== null) {
+                existingIds.add(id)
               }
             }
           } else {

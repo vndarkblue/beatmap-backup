@@ -1,4 +1,23 @@
-import Realm from 'realm'
+import type Realm from 'realm'
+
+let realmConstructor: typeof Realm | null = null
+
+async function getRealm(): Promise<typeof Realm> {
+  if (!realmConstructor) {
+    const mod = await import('realm')
+    realmConstructor = (mod.default || mod) as unknown as typeof Realm
+  }
+  return realmConstructor
+}
+
+function getRealmSync(): typeof Realm {
+  if (!realmConstructor) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('realm')
+    realmConstructor = (mod.default || mod) as unknown as typeof Realm
+  }
+  return realmConstructor!
+}
 import {
   getOsuLazerPath,
   getOsuLazerResolvedDataPath,
@@ -8,6 +27,11 @@ import { probeLazerPath } from './pathAutoDetect'
 import { is } from '../utils/env'
 import path from 'path'
 import fs from 'fs'
+import {
+  classifyBeatmapset,
+  type OnlineBeatmapsetMetadata,
+  type LocalBeatmapDiffInfo
+} from './onlineBeatmapService'
 
 interface DynamicRealmSchema {
   name: string
@@ -178,9 +202,79 @@ function normalizeRankStatus(value: unknown): string {
 
 export interface LazerLocalBeatmapset {
   id: string
+  onlineId?: number
+  isOutdatedOrModified?: boolean
   title: string
   artist: string
   files: Array<{ filename: string; hash: string }>
+}
+
+export type LazerLocalIncludeMode = 'local' | 'outdated' | 'both'
+
+export function isLazerBeatmapsetOutdatedOrModified(
+  beatmapset: unknown,
+  onlineMetaBySetId?: ReadonlyMap<number, OnlineBeatmapsetMetadata | null> | null,
+  preferIdForUpstreamUpdated = true
+): boolean {
+  const beatmapsRaw = readProperty(beatmapset, ['Beatmaps', 'beatmaps'])
+  const beatmapsArr = toUnknownArray(beatmapsRaw)
+  if (beatmapsArr.length === 0) return false
+
+  const onlineIdRaw = readProperty(beatmapset, ['OnlineID', 'onlineID'])
+  const onlineId = typeof onlineIdRaw === 'number' && onlineIdRaw > 0 ? onlineIdRaw : null
+
+  if (onlineMetaBySetId && onlineId !== null && onlineMetaBySetId.has(onlineId)) {
+    const onlineMeta = onlineMetaBySetId.get(onlineId) ?? null
+    const localDiffs: LocalBeatmapDiffInfo[] = beatmapsArr.map((bm) => {
+      const bmOnlineId = readProperty(bm, ['OnlineID', 'onlineID'])
+      const md5Raw = readProperty(bm, ['MD5Hash', 'md5Hash', 'Hash', 'md5'])
+      const diffNameRaw = readProperty(bm, [
+        'DifficultyName',
+        'difficultyName',
+        'Version',
+        'version'
+      ])
+      return {
+        beatmapId: typeof bmOnlineId === 'number' ? bmOnlineId : null,
+        diffName: typeof diffNameRaw === 'string' ? diffNameRaw : '',
+        md5: typeof md5Raw === 'string' ? md5Raw : ''
+      }
+    })
+    const classification = classifyBeatmapset({
+      localDiffs,
+      onlineMeta,
+      preferIdForUpstreamUpdated
+    })
+    return classification.category === 'export_osz'
+  }
+
+  for (const beatmap of beatmapsArr) {
+    const statusRaw = readProperty(beatmap, ['Status', 'status', 'StatusInt', 'statusInt'])
+    const statusNum = typeof statusRaw === 'number' ? statusRaw : Number(statusRaw)
+    // In osu!lazer BeatmapOnlineStatus, -3 is LocallyModified
+    if (Number.isFinite(statusNum) && statusNum === -3) {
+      return true
+    }
+
+    const md5Raw = readProperty(beatmap, ['MD5Hash', 'md5Hash', 'Hash', 'md5'])
+    const onlineMd5Raw = readProperty(beatmap, ['OnlineMD5Hash', 'onlineMD5Hash', 'OnlineHash'])
+    if (
+      typeof md5Raw === 'string' &&
+      md5Raw.trim() !== '' &&
+      typeof onlineMd5Raw === 'string' &&
+      onlineMd5Raw.trim() !== '' &&
+      md5Raw.trim().toLowerCase() !== onlineMd5Raw.trim().toLowerCase()
+    ) {
+      return true
+    }
+
+    const bmOnlineId = readProperty(beatmap, ['OnlineID', 'onlineID'])
+    if (typeof bmOnlineId === 'number' && bmOnlineId <= 0) {
+      return true
+    }
+  }
+
+  return false
 }
 
 export const realmService = {
@@ -218,7 +312,7 @@ export const realmService = {
     const realmPath = getResolvedRealmPath()
 
     try {
-      const version = Realm.schemaVersion(realmPath)
+      const version = getRealmSync().schemaVersion(realmPath)
       return version
     } catch (error) {
       console.error('Failed to read Realm schema version:', error)
@@ -226,11 +320,16 @@ export const realmService = {
     }
   },
 
-  async getBeatmapsetIds(): Promise<number[]> {
+  async getBeatmapsetIds(options?: {
+    excludeOutdatedOrModified?: boolean
+    onlineMetaBySetId?: ReadonlyMap<number, OnlineBeatmapsetMetadata | null>
+    preferIdForUpstreamUpdated?: boolean
+  }): Promise<number[]> {
     const realmPath = getResolvedRealmPath()
     let realm: Realm | null = null
 
     try {
+      const Realm = await getRealm()
       const onDiskSchemaVersion = Realm.schemaVersion(realmPath)
       if (is.dev) console.log('osu!lazer realm schema version:', onDiskSchemaVersion)
 
@@ -271,14 +370,30 @@ export const realmService = {
         skippedInvalidOnlineId: 0
       }
 
+      let index = 0
       for (const beatmapset of beatmapsets) {
+        index++
         scanSummary.processed += 1
         const onlineId = readProperty(beatmapset, ['OnlineID', 'onlineID'])
         if (typeof onlineId === 'number' && Number.isInteger(onlineId) && onlineId > 0) {
-          scanSummary.accepted += 1
-          beatmapsetIds.add(onlineId)
+          if (
+            options?.excludeOutdatedOrModified &&
+            isLazerBeatmapsetOutdatedOrModified(
+              beatmapset,
+              options?.onlineMetaBySetId,
+              options?.preferIdForUpstreamUpdated
+            )
+          ) {
+            scanSummary.skippedInvalidOnlineId += 1
+          } else {
+            scanSummary.accepted += 1
+            beatmapsetIds.add(onlineId)
+          }
         } else {
           scanSummary.skippedInvalidOnlineId += 1
+        }
+        if (index % 1000 === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
         }
       }
       this._lastBeatmapsetIdScanSummary = scanSummary
@@ -314,7 +429,7 @@ export const realmService = {
     }
   },
 
-  async getBeatmapsForDatabase(): Promise<
+  async getBeatmapsForDatabase(onProgress?: (processed: number, total: number) => void): Promise<
     Array<{
       md5: string
       beatmapId: number | null
@@ -344,6 +459,7 @@ export const realmService = {
     }>
   > {
     const realmPath = getResolvedRealmPath()
+    const Realm = await getRealm()
     const realm = await Realm.open({
       path: realmPath,
       readOnly: true
@@ -390,7 +506,9 @@ export const realmService = {
       }
 
       const beatmaps = realm.objects(beatmapType)
-      for (const beatmap of beatmaps) {
+      const totalCount = beatmaps.length
+      for (let i = 0; i < totalCount; i++) {
+        const beatmap = beatmaps[i]
         scanSummary.processed += 1
         const md5Raw = readProperty(beatmap, ['MD5Hash', 'Hash', 'md5', 'Checksum'])
         if (typeof md5Raw !== 'string' || md5Raw.length === 0) {
@@ -463,6 +581,14 @@ export const realmService = {
           storyboard: Boolean(readProperty(beatmapsetObject, ['Storyboard', 'storyboard']) ?? false)
         })
         scanSummary.accepted += 1
+
+        if (onProgress && i % 2500 === 0) {
+          onProgress(i, totalCount)
+        }
+
+        if (i > 0 && i % 500 === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
       }
       this._lastBeatmapDatabaseScanSummary = scanSummary
 
@@ -474,11 +600,17 @@ export const realmService = {
     }
   },
 
-  async getLazerLocalBeatmapsets(): Promise<LazerLocalBeatmapset[]> {
+  async getLazerLocalBeatmapsets(options?: {
+    includeOnly?: LazerLocalIncludeMode
+    onlineMetaBySetId?: ReadonlyMap<number, OnlineBeatmapsetMetadata | null>
+    preferIdForUpstreamUpdated?: boolean
+  }): Promise<LazerLocalBeatmapset[]> {
+    const includeMode: LazerLocalIncludeMode = options?.includeOnly ?? 'local'
     const realmPath = getResolvedRealmPath()
     let realm: Realm | null = null
 
     try {
+      const Realm = await getRealm()
       const realmConfig: Realm.Configuration = {
         path: realmPath,
         readOnly: true
@@ -496,9 +628,29 @@ export const realmService = {
       const beatmapsets = realm.objects(targetTypeName)
       const results: LazerLocalBeatmapset[] = []
 
+      let index = 0
       for (const beatmapset of beatmapsets) {
+        index++
         const onlineId = readProperty(beatmapset, ['OnlineID', 'onlineID'])
-        if (typeof onlineId !== 'number' || onlineId !== -1) continue
+        const isPureLocal = typeof onlineId === 'number' && onlineId === -1
+        const isOutdatedOnline =
+          (includeMode === 'outdated' || includeMode === 'both') &&
+          typeof onlineId === 'number' &&
+          Number.isInteger(onlineId) &&
+          onlineId > 0 &&
+          isLazerBeatmapsetOutdatedOrModified(
+            beatmapset,
+            options?.onlineMetaBySetId,
+            options?.preferIdForUpstreamUpdated
+          )
+
+        if (includeMode === 'local' && !isPureLocal) continue
+        if (includeMode === 'outdated' && !isOutdatedOnline) continue
+        if (includeMode === 'both' && !isPureLocal && !isOutdatedOnline) continue
+
+        if (index % 500 === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
 
         const idRaw = readProperty(beatmapset, ['ID', 'id'])
         let id = 'unknown'
@@ -543,7 +695,14 @@ export const realmService = {
         }
 
         if (files.length > 0) {
-          results.push({ id, title, artist, files })
+          results.push({
+            id,
+            ...(typeof onlineId === 'number' && onlineId > 0 ? { onlineId } : {}),
+            ...(isOutdatedOnline ? { isOutdatedOrModified: true } : {}),
+            title,
+            artist,
+            files
+          })
         }
       }
 
@@ -571,6 +730,7 @@ export const realmService = {
 
   async getCollections(): Promise<Array<{ name: string; beatmapMd5s: string[] }>> {
     const realmPath = getResolvedRealmPath()
+    const Realm = await getRealm()
     const realm = await Realm.open({
       path: realmPath,
       readOnly: true

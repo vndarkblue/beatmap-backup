@@ -57,6 +57,7 @@ export interface DownloadQueueSummary {
 
 export type DownloadPushEvent =
   | { event: 'tasksAdded'; data: DownloadTask[] }
+  | { event: 'tasksUpdated'; data: DownloadTask[] }
   | { event: 'taskUpdated'; data: DownloadTask }
   | { event: 'taskCompleted'; data: DownloadTask }
   | { event: 'taskError'; data: DownloadTask }
@@ -73,6 +74,8 @@ export interface ExportDataOptions {
   lazer: boolean
   backupOnlineIds?: boolean
   backupLocalBeatmaps?: boolean
+  preferIdForUpstreamUpdated?: boolean
+  exportOutdatedAsOsz?: boolean
   backupByCollection?: boolean
   collectionMergeMode?: CollectionMergeMode
   selectedCollections?: string[]
@@ -85,6 +88,7 @@ export interface ExportDataResult {
   stats?: CollectionExportStats
   local?: {
     count: number
+    outdatedCount?: number
     outputPath: string
     skipped: {
       withBeatmapsetId: number
@@ -94,6 +98,7 @@ export interface ExportDataResult {
   }
   localLazer?: {
     count: number
+    outdatedCount?: number
     outputPath: string
     skipped: {
       noExportableFiles: number
@@ -107,6 +112,7 @@ export interface ExportEstimateResult {
   count: number
   estimatedBytes: number
   localCount?: number
+  outdatedCount?: number
 }
 
 export interface PreviewCollectionOptions {
@@ -209,7 +215,6 @@ export interface ElectronApi {
       force?: boolean
     }) => Promise<{ success: boolean }>
     syncCollections: () => Promise<ManualSyncResult>
-    getCollectionStatus: () => Promise<CollectionSyncStatus>
     filterBeatmaps: (filter: Record<string, unknown>) => Promise<unknown>
     exportFilteredBackup: (
       filter: Record<string, unknown>

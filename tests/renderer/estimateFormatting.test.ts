@@ -2,12 +2,14 @@ import { describe, it, expect } from 'vitest'
 import en from '../../src/renderer/src/i18n/locales/en.json'
 import vi from '../../src/renderer/src/i18n/locales/vi.json'
 import ja from '../../src/renderer/src/i18n/locales/ja.json'
+import id from '../../src/renderer/src/i18n/locales/id.json'
 
 describe('estimate formatting consistency', () => {
   const locales = [
     { name: 'en', data: en },
     { name: 'vi', data: vi },
-    { name: 'ja', data: ja }
+    { name: 'ja', data: ja },
+    { name: 'id', data: id }
   ]
 
   it.each(locales)(

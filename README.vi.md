@@ -22,7 +22,8 @@ Beatmap Backup
 <p align="center">
   <a href="README.md">English</a> •
   <b>Tiếng Việt</b> •
-  <a href="README.ja.md">日本語</a>
+  <a href="README.ja.md">日本語</a> •
+  <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
 <p align="center">
@@ -163,7 +164,7 @@ beatmap-backup/
 │   │       ├── components/  # Vue components (Filter, Backup, Download, Settings, layout)
 │   │       │   └── filter/  # Các thẻ tiêu chí và bảng kết quả lọc beatmap
 │   │       ├── composables/ # Các composable Vue tái sử dụng (hàng đợi tải, luồng sao lưu)
-│   │       ├── i18n/        # Bản dịch đa ngôn ngữ (en, vi, ja)
+│   │       ├── i18n/        # Bản dịch đa ngôn ngữ (en, vi, ja, id)
 │   │       └── router.ts    # Cấu hình Vue Router
 │   ├── services/            # Logic nghiệp vụ ứng dụng (main process)
 │   │   ├── collection/      # Đọc collection từ osu!stable và lazer

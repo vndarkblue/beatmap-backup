@@ -94,8 +94,9 @@
     "content": {
       "title": "Konten cadangan",
       "onlineIds": "ID beatmapset online",
-      "localBeatmaps": "Beatmap offline (tidak punya ID online)",
-      "localBeatmapsPending": "· Beatmapset offline akan diekspor sebagai file .osz. Koleksi tidak didukung.",
+      "localBeatmaps": "Beatmap offline",
+      "localBeatmapsTooltip": "Mengekspor map yang belum diunggah, diff latihan lokal, editan osu-trainer, dan beatmap modifikasi pengguna sebagai file .osz.",
+      "localBeatmapsPending": "· Beatmapset offline (termasuk diff kustom dan versi lama) akan diekspor sebagai file .osz. Koleksi tidak didukung.",
       "onlineIdsPending": "· ID beatmapset dapat digunakan untuk mengunduh beatmapset di halaman Unduh."
     },
     "success": "Berhasil mencadangkan {count} beatmap",
@@ -107,6 +108,7 @@
     "estimatePrefix": "Estimasi hasil: {details}",
     "onlineEstimate": "{count} ID beatmapset (~{size})",
     "localEstimate": "{count} beatmapset offline",
+    "outdatedEstimate": "{count} beatmapset dimodifikasi/versi lama (.osz)",
     "localProgress": "Mengekspor beatmap offline: {current}/{total} ({percent}%)",
     "estimateUnavailable": "Tidak dapat memperkirakan ukuran cadangan dengan pengaturan saat ini.",
     "collection": {

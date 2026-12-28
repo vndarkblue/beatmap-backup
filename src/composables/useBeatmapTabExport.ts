@@ -40,6 +40,8 @@ export function useBeatmapTabExport(deps: UseBeatmapTabExportDeps) {
   const oszPackagingScope = ref<BeatmapOszScope>('offlineOnly')
   const filteredEstimateText = ref('')
   const filteredEstimateBytes = ref(0)
+  const filteredPinnedCount = ref(0)
+  const filteredPinnedBytes = ref(0)
   const isEstimatingFiltered = ref(false)
   const isExporting = ref(false)
   const isCancelling = ref(false)
@@ -84,6 +86,8 @@ export function useBeatmapTabExport(deps: UseBeatmapTabExportDeps) {
     if (!hasSelectedSource.value || !hasSelectedContent.value || deps.beatmapCount.value === 0) {
       filteredEstimateBytes.value = 0
       filteredEstimateText.value = ''
+      filteredPinnedCount.value = 0
+      filteredPinnedBytes.value = 0
       isEstimatingFiltered.value = false
       return
     }
@@ -97,6 +101,8 @@ export function useBeatmapTabExport(deps: UseBeatmapTabExportDeps) {
       if (setIds.length === 0) {
         filteredEstimateBytes.value = 0
         filteredEstimateText.value = ''
+        filteredPinnedCount.value = 0
+        filteredPinnedBytes.value = 0
         return
       }
 
@@ -111,14 +117,47 @@ export function useBeatmapTabExport(deps: UseBeatmapTabExportDeps) {
       })
       if (seq !== estimateSeq) return
 
-      filteredEstimateBytes.value = estimate.estimatedBytes
+      if (deps.backupSelectedMapReplays.value) {
+        try {
+          const preview = await window.electronAPI.multiBackup.previewScoreScope?.({
+            sourceClient: resolveSourceClient(),
+            selectedSetIds: setIds,
+            includeOrphanedAndExportedReplays: deps.includeOrphanedAndExportedReplays.value
+          })
+          if (seq !== estimateSeq) return
+          if (preview) {
+            filteredPinnedCount.value = preview.pinnedSetCount
+            filteredPinnedBytes.value = preview.pinnedEstimatedBytes
+          } else {
+            filteredPinnedCount.value = 0
+            filteredPinnedBytes.value = 0
+          }
+        } catch {
+          if (seq !== estimateSeq) return
+          filteredPinnedCount.value = 0
+          filteredPinnedBytes.value = 0
+        }
+      } else {
+        filteredPinnedCount.value = 0
+        filteredPinnedBytes.value = 0
+      }
+
+      const totalBytes =
+        estimate.estimatedBytes +
+        (deps.backupSelectedMapReplays.value && !deps.backupLocalBeatmaps.value
+          ? filteredPinnedBytes.value
+          : 0)
+
+      filteredEstimateBytes.value = totalBytes
       filteredEstimateText.value = t('backup.beatmaps.filteredEstimate', {
-        size: formatBytes(estimate.estimatedBytes)
+        size: formatBytes(totalBytes)
       })
     } catch {
       if (seq === estimateSeq) {
         filteredEstimateBytes.value = 0
         filteredEstimateText.value = ''
+        filteredPinnedCount.value = 0
+        filteredPinnedBytes.value = 0
       }
     } finally {
       if (seq === estimateSeq) {
@@ -240,6 +279,8 @@ export function useBeatmapTabExport(deps: UseBeatmapTabExportDeps) {
     isBundleExport,
     filteredEstimateText,
     filteredEstimateBytes,
+    filteredPinnedCount,
+    filteredPinnedBytes,
     isEstimatingFiltered,
     isExporting,
     isCancelling,

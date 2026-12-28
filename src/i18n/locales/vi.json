@@ -274,6 +274,9 @@
       "pinningBannerTitle": "Bảo toàn Beatmap cho Replay",
       "pinningBanner": "{count} beatmap tùy chỉnh hoặc đã sửa đổi sẽ được đóng gói để bảo toàn replay."
     },
+    "scores": {
+      "scanError": "Không thể quét điểm số: {error}"
+    },
     "skins": {
       "title": "Sao Lưu Skin",
       "subtitle": "Quản lý và sao lưu skin từ osu!stable và osu!lazer thành file .osk.",

@@ -25,8 +25,8 @@ fn test_t1_11_01_fresh_db_schema_version_is_4() {
         )
         .unwrap();
 
-    assert_eq!(version, "7");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
+    assert_eq!(version, "8");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn test_t1_11_02_migration_from_v3_to_v4_preserves_data() {
     // Now run migration via init_database
     init_database(&conn).unwrap();
 
-    // Verify version is now 7
+    // Verify version is now 8
     let version: String = conn
         .query_row(
             "SELECT value FROM meta WHERE key = 'schema_version'",
@@ -112,7 +112,7 @@ fn test_t1_11_02_migration_from_v3_to_v4_preserves_data() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, "7");
+    assert_eq!(version, "8");
 
     // Verify existing data preserved
     let title: String = conn
@@ -182,7 +182,7 @@ fn test_t1_11_05_migration_idempotency() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, "7");
+    assert_eq!(version, "8");
 }
 
 #[test]
@@ -271,6 +271,7 @@ fn test_t1_12_replay_dependency_queries_comprehensive() {
             beatmap_md5: "clean_md5".to_string(),
             beatmap_online_id: 101,
             beatmap_set_id: 10,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: "Gamer".to_string(),
             total_score: 10_000_000,
@@ -286,12 +287,24 @@ fn test_t1_12_replay_dependency_queries_comprehensive() {
             replay_file_path: Some("Data/r/hash_clean.osr".to_string()),
             is_lazer_score: false,
             source: ClientSourceType::Stable,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
         ScoreRecord {
             id: "s_custom".to_string(),
             beatmap_md5: "custom_md5".to_string(),
             beatmap_online_id: 0,
             beatmap_set_id: -1,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: "Gamer".to_string(),
             total_score: 5_000_000,
@@ -307,12 +320,24 @@ fn test_t1_12_replay_dependency_queries_comprehensive() {
             replay_file_path: Some("Data/r/hash_custom.osr".to_string()),
             is_lazer_score: false,
             source: ClientSourceType::Stable,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
         ScoreRecord {
             id: "s_trainer".to_string(),
             beatmap_md5: "trainer_md5".to_string(),
             beatmap_online_id: 201,
             beatmap_set_id: 20,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: "Gamer".to_string(),
             total_score: 8_500_000,
@@ -328,12 +353,24 @@ fn test_t1_12_replay_dependency_queries_comprehensive() {
             replay_file_path: Some("Data/r/hash_trainer.osr".to_string()),
             is_lazer_score: false,
             source: ClientSourceType::Stable,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
         ScoreRecord {
             id: "s_outdated".to_string(),
             beatmap_md5: "outdated_md5".to_string(),
             beatmap_online_id: 0,
             beatmap_set_id: 30,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: "Gamer".to_string(),
             total_score: 7_000_000,
@@ -349,12 +386,24 @@ fn test_t1_12_replay_dependency_queries_comprehensive() {
             replay_file_path: Some("Data/r/hash_outdated.osr".to_string()),
             is_lazer_score: false,
             source: ClientSourceType::Stable,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
         ScoreRecord {
             id: "s_orphan".to_string(),
             beatmap_md5: "missing_on_disk_md5".to_string(),
             beatmap_online_id: 99999,
             beatmap_set_id: 9999,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: "Gamer".to_string(),
             total_score: 9_999_999,
@@ -370,6 +419,17 @@ fn test_t1_12_replay_dependency_queries_comprehensive() {
             replay_file_path: Some("Data/r/hash_orphan.osr".to_string()),
             is_lazer_score: false,
             source: ClientSourceType::Stable,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
     ];
 

@@ -195,6 +195,7 @@ fn insert_online_set(conn: &mut Connection, set_id: i64, md5: &str, source: Beat
         last_played: 0,
         highest_grade: None,
         data_source: source,
+        is_locally_modified: false,
     };
     upsert_beatmapsets(conn, &[set], &[bm]).unwrap();
 }

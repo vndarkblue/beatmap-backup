@@ -112,6 +112,10 @@ pub struct LazerScore {
     pub beatmap_md5: String,
     pub beatmap_online_id: i32,
     #[serde(default)]
+    pub beatmap_set_id: i32,
+    #[serde(default)]
+    pub beatmap_set_uuid: String,
+    #[serde(default)]
     pub beatmap_hash: String,
     pub ruleset_id: i32,
     pub ruleset_short_name: String,

@@ -99,6 +99,7 @@ pub fn scan_local_songs_into_connection(
                 last_played: 0,
                 highest_grade: None,
                 data_source: BeatmapSource::LocalScan,
+                is_locally_modified: false,
             });
         }
     }

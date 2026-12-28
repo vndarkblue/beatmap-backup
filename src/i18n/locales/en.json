@@ -274,6 +274,9 @@
       "pinningBannerTitle": "Preserve Replay Beatmaps",
       "pinningBanner": "{count} custom or modified beatmap(s) will be packaged so replays remain playable."
     },
+    "scores": {
+      "scanError": "Failed to scan scores: {error}"
+    },
     "skins": {
       "title": "Skins Backup",
       "subtitle": "Manage and backup skins from osu!stable and osu!lazer as .osk packages.",

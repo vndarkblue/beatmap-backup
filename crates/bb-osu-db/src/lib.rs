@@ -40,7 +40,7 @@ pub use lazer_realm::{
 };
 pub use local_scan::{scan_songs_dir, ScannedBeatmap, ScannedBeatmapSet};
 pub use osr_replay::{parse_osr_file, read_osr_header, read_osr_replay, Replay, SoloScoreInfo};
-pub use osz_metadata::{compute_osu_md5, parse_osu_content, OsuFileMetadata};
+pub use osz_metadata::{collect_osz_osu_md5s, compute_osu_md5, parse_osu_content, OsuFileMetadata};
 pub use restore::{
     build_lazer_staged_collections, classify_osk_archive_for_stable, collect_bundle_beatmap_osz,
     format_mods_bitmask, inspect_restore_bundle_logic, inspect_restore_bundle_logic_with_cache,

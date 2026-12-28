@@ -84,6 +84,8 @@ pub struct BbakScoreItem {
     pub beatmap_md5: String,
     pub beatmap_online_id: i32,
     pub beatmap_set_id: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beatmap_set_uuid: Option<String>,
     pub ruleset_id: u8,
     pub player_name: String,
     pub total_score: i64,
@@ -91,11 +93,35 @@ pub struct BbakScoreItem {
     pub accuracy: f64,
     pub rank: String,
     pub date: String,
+    #[serde(default)]
+    pub date_ticks: i64,
     pub mods: i32,
     pub mods_json: Option<String>,
     pub replay_hash: String,
     pub bundled_osr_file: Option<String>, // e.g. "replays/xyz.osr"
     pub is_lazer_score: bool,
+    #[serde(default)]
+    pub c300: i16,
+    #[serde(default)]
+    pub c100: i16,
+    #[serde(default)]
+    pub c50: i16,
+    #[serde(default)]
+    pub geki: i16,
+    #[serde(default)]
+    pub katu: i16,
+    #[serde(default)]
+    pub miss: i16,
+    #[serde(default)]
+    pub perfect: bool,
+    #[serde(default)]
+    pub online_score_id: i64,
+    #[serde(default)]
+    pub additional_mods: Option<f64>,
+    #[serde(default)]
+    pub score_version: Option<i32>,
+    #[serde(default)]
+    pub hp_graph: Option<String>,
 }
 
 /// Metadata summary stored at the manifest root.
@@ -355,4 +381,23 @@ pub fn normalize_manifest_set_id(db_set_id: i64) -> i32 {
     } else {
         i32::try_from(db_set_id).unwrap_or(0)
     }
+}
+
+/// Scope of a score backup preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoreBackupPreviewOptions {
+    pub source_client: ClientSourceType,
+    pub selected_set_ids: Option<Vec<i64>>,
+    pub include_orphaned_and_exported_replays: bool,
+}
+/// Counts and estimated bytes for a score backup preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoreBackupPreviewDto {
+    pub score_count: usize,
+    pub replay_count: usize,
+    pub pinned_beatmap_count: usize,
+    pub pinned_set_count: usize,
+    pub pinned_estimated_bytes: u64,
 }

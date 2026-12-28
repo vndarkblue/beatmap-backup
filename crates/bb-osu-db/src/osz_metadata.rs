@@ -3,6 +3,10 @@ use crate::error::OsuDbError;
 use bb_core::models::beatmap::{BpmStats, GameMode};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 
 /// Parsed metadata and statistics from a single `.osu` text file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,6 +46,31 @@ pub fn compute_osu_md5(data: &[u8]) -> String {
     let mut hasher = Md5::new();
     hasher.update(data);
     format!("{:x}", hasher.finalize())
+}
+
+/// Collects lowercase MD5 hex hashes of all `.osu` entries inside a `.osz` ZIP archive.
+///
+/// # Errors
+/// Returns `OsuDbError` if the `.osz` file cannot be opened or parsed as a ZIP archive.
+pub fn collect_osz_osu_md5s(osz_path: &Path) -> Result<HashSet<String>, OsuDbError> {
+    let file = File::open(osz_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    let mut md5s = HashSet::new();
+
+    for idx in 0..archive.len() {
+        let mut entry = archive.by_index(idx)?;
+        if entry.is_dir() {
+            continue;
+        }
+        if !entry.name().to_ascii_lowercase().ends_with(".osu") {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        md5s.insert(compute_osu_md5(&bytes));
+    }
+
+    Ok(md5s)
 }
 
 /// Parses the contents of a `.osu` beatmap text file.
@@ -343,5 +372,32 @@ SliderTickRate: 1.0
         assert_eq!(meta.circles, 2);
         assert_eq!(meta.spinners, 1);
         assert_eq!(meta.total_time_ms, 10000);
+    }
+
+    #[test]
+    fn test_collect_osz_osu_md5s_case_insensitive() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        let dir = tempfile::tempdir().unwrap();
+        let osz_path = dir.path().join("test.osz");
+        let file = File::create(&osz_path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        zip.start_file("diff1.osu", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"osu1").unwrap();
+        zip.start_file("diff2.OSU", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"osu2").unwrap();
+        zip.start_file("audio.mp3", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"mp3").unwrap();
+        zip.finish().unwrap();
+
+        let md5s = collect_osz_osu_md5s(&osz_path).unwrap();
+        assert_eq!(md5s.len(), 2);
+        assert!(md5s.contains(&compute_osu_md5(b"osu1")));
+        assert!(md5s.contains(&compute_osu_md5(b"osu2")));
     }
 }

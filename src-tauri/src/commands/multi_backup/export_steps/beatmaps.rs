@@ -259,8 +259,11 @@ pub(in crate::commands::multi_backup) fn export_beatmaps_step(
                                     Ok(()) => {
                                         if let Ok(meta) = osz_dest.metadata() {
                                             ctx.total_archive_bytes += meta.len();
+                                            ctx.packaged_set_paths.insert(
+                                                (ClientSourceType::Stable, id),
+                                                manifest_rel.clone(),
+                                            );
                                             bundled_osz_file = Some(manifest_rel);
-                                            ctx.packaged_set_ids.insert(id);
                                             exported_local = true;
                                         }
                                     }
@@ -310,8 +313,11 @@ pub(in crate::commands::multi_backup) fn export_beatmaps_step(
                                 Ok(written_path) => {
                                     if let Ok(meta) = written_path.metadata() {
                                         ctx.total_archive_bytes += meta.len();
+                                        ctx.packaged_set_paths.insert(
+                                            (ClientSourceType::Lazer, id),
+                                            manifest_rel.clone(),
+                                        );
                                         bundled_osz_file = Some(manifest_rel);
-                                        ctx.packaged_set_ids.insert(id);
                                         exported_local = true;
                                         skip_reason = None;
                                     }

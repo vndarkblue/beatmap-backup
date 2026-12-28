@@ -5,6 +5,7 @@
 pub mod dependency;
 pub mod error;
 pub mod models;
+pub mod score_calc;
 pub mod status;
 
 pub use dependency::*;

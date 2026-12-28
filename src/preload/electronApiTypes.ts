@@ -21,6 +21,8 @@ import type {
   RestoreStep2Inspection,
   OrphanedReplayDetail,
   InspectProgressPayload,
+  ScoreBackupPreviewDto,
+  ScoreBackupPreviewOptions_Deserialize as ScoreBackupPreviewOptions,
   CollectionMergeMode as TauriCollectionMergeMode
 } from '../bindings/tauri'
 
@@ -46,6 +48,8 @@ export type {
   RestoreStep2Inspection,
   OrphanedReplayDetail,
   InspectProgressPayload,
+  ScoreBackupPreviewDto,
+  ScoreBackupPreviewOptions,
   TauriCollectionMergeMode
 }
 
@@ -472,6 +476,7 @@ export interface ElectronApi {
     getCachedSkins: () => Promise<SkinRecord[]>
     scanSkins: (clientType: ClientSourceType, clientPath: string) => Promise<SkinRecord[]>
     scanScores: (clientType: ClientSourceType, clientPath: string) => Promise<ScoreRecord[]>
+    previewScoreScope: (options: ScoreBackupPreviewOptions) => Promise<ScoreBackupPreviewDto>
     runUnified: (request: UnifiedBackupRequest) => Promise<UnifiedBackupResult>
     cancelExport: () => Promise<void>
     onProgress: (listener: (progress: MultiBackupProgress) => void) => () => void

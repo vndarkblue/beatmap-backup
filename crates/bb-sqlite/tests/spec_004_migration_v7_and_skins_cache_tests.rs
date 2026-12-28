@@ -132,14 +132,14 @@ fn make_skin(id: &str, name: &str, source: ClientSourceType, fp: Option<&str>) -
 // TC-01 (`FR-03`): Legacy DBs at v4 and v5 upgrade directly to v7 in a single `init_database` call.
 #[test]
 fn tc01_migration_from_v4_and_v5_upgrades_directly_to_v7_in_single_open() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
 
     for (label, conn) in [("v4", build_schema_v4_db()), ("v5", build_schema_v5_db())] {
         init_database(&conn).unwrap_or_else(|e| panic!("init_database failed for {label}: {e}"));
         assert_eq!(
             get_meta(&conn, "schema_version").unwrap().as_deref(),
-            Some("7"),
-            "{label} DB must upgrade directly to schema_version 7 in one open"
+            Some("8"),
+            "{label} DB must upgrade directly to schema_version 8 in one open"
         );
         let cols = skin_columns(&conn);
         assert!(
@@ -191,7 +191,7 @@ fn tc02_migration_v6_to_v7_invalidates_legacy_skins_preserves_other_tables_and_r
 
     assert_eq!(
         get_meta(&conn, "schema_version").unwrap().as_deref(),
-        Some("7")
+        Some("8")
     );
     // Legacy pre-v7 skins and sync fingerprints invalidated
     assert_eq!(get_all_skins(&conn).unwrap().len(), 0);

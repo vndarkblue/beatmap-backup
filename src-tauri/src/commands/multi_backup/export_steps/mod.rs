@@ -13,13 +13,13 @@ use crate::events::MultiBackupProgressPayload;
 use bb_core::error::{ErrorCode, IpcError};
 use bb_core::models::backup::{
     BackupSkippedItem, BbakCollectionItem, BbakScoreItem, BbakSetItemV3, BbakSkinItem,
-    PinnedDependencyItem, UnifiedBackupRequest,
+    ClientSourceType, PinnedDependencyItem, UnifiedBackupRequest,
 };
 use bb_core::models::download::QueueItem;
 use bb_core::models::settings::AppSettings;
 use bb_fs::BundlePathAllocator;
 use bb_osu_db::LazerDatabaseReader;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -42,7 +42,7 @@ pub(super) struct MultiBackupContext<'a> {
     pub manifest_scores: Vec<BbakScoreItem>,
     pub manifest_collections: Vec<BbakCollectionItem>,
     pub pinned_dependencies: Vec<PinnedDependencyItem>,
-    pub packaged_set_ids: HashSet<i64>,
+    pub packaged_set_paths: HashMap<(ClientSourceType, i64), String>,
 }
 
 impl MultiBackupContext<'_> {

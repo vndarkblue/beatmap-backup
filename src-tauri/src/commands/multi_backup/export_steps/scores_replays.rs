@@ -1,18 +1,47 @@
 use super::MultiBackupContext;
+use crate::commands::backup::{mode_str_to_u8, query_grouped_collections};
 use crate::commands::multi_backup::scan_scores::{
-    format_replay_export_filename, scan_stable_scores_from_disk,
+    enrich_scores_from_beatmaps_table, format_replay_export_filename, lazer_scores_to_records,
+    scan_stable_scores_from_disk,
 };
 use crate::error::IntoIpcError;
 use crate::events::MultiBackupProgressPayload;
 use bb_core::error::{ErrorCode, IpcError};
 use bb_core::models::backup::{
-    BackupObjectKind, BackupSkippedItem, BbakScoreItem, ClientSourceType, DependencyPinReason,
+    normalize_manifest_set_id, BackupObjectKind, BackupSkippedItem, BbakBeatmapItem, BbakScoreItem,
+    BbakSetItemV3, ClientSourceType, DependencyPinReason,
 };
+use bb_core::score_calc::{calculate_stable_accuracy, calculate_stable_rank, ticks_to_rfc3339};
 use bb_fs::packaging::package_beatmap_osz;
 use bb_fs::BundleAssetCategory;
-use bb_osu_db::lazer_realm::resolve_lazer_storage_dir;
-use std::collections::HashSet;
+use bb_osu_db::lazer_export::{
+    export_lazer_beatmapset_osz_to_path, format_beatmapset_osz_filename,
+};
+use bb_osu_db::lazer_realm::{resolve_lazer_storage_dir, LazerBeatmapSet, SidecarRealmReader};
+use bb_osu_db::LazerDatabaseReader;
+use rusqlite::OptionalExtension;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_regular_non_symlink_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| !is_symlink_or_reparse(&meta) && meta.is_file())
+}
 
 fn resolve_source_osr_path(
     row: &bb_sqlite::ReplayDependencyRow,
@@ -21,46 +50,148 @@ fn resolve_source_osr_path(
     data_r: Option<&Path>,
 ) -> Option<PathBuf> {
     if !row.is_lazer_score {
-        if let Some(rel_p) = row.file_path.as_deref() {
-            if let Some(s_dir) = osu_stable_dir {
-                let abs = PathBuf::from(s_dir).join(rel_p);
-                if abs.is_file() {
-                    return Some(abs);
-                }
-            }
-        }
-        if let Some(r_dir) = data_r {
-            let score_osr = r_dir.join(format!("{}.osr", row.score_id));
-            if score_osr.is_file() {
-                return Some(score_osr);
-            }
-            if let Some((_, ticks_str)) = row.score_id.split_once('_') {
-                if let Ok(ticks) = ticks_str.parse::<u64>() {
-                    let file_time = ticks.saturating_sub(504_911_232_000_000_000);
-                    let ft_path = r_dir.join(format!("{}-{file_time}.osr", row.beatmap_md5));
-                    if ft_path.is_file() {
-                        return Some(ft_path);
+        if let (Some(rel_p), Some(s_dir)) = (row.file_path.as_deref(), osu_stable_dir) {
+            let s_root = Path::new(s_dir);
+            if bb_fs::resolve_safe_child_path(s_root, rel_p).is_ok() {
+                if let Ok(abs) = bb_fs::resolve_case_insensitive_child(s_root, rel_p) {
+                    if is_regular_non_symlink_file(&abs) {
+                        return Some(abs);
                     }
                 }
             }
         }
-    } else if let Some(l_dir) = osu_lazer_dir {
-        if let Some(hash) = row.file_path.as_deref() {
-            let h = hash.to_ascii_lowercase();
-            if h.len() >= 3 {
-                let resolved = resolve_lazer_storage_dir(Path::new(l_dir));
-                let abs = resolved
-                    .join("files")
-                    .join(&h[0..1])
-                    .join(&h[0..2])
-                    .join(&h);
-                if abs.is_file() {
-                    return Some(abs);
+        if let Some(r_dir) = data_r {
+            let mut candidates = vec![format!("{}.osr", row.score_id)];
+            if let Some((_, ticks_str)) = row.score_id.split_once('_') {
+                if let Ok(ticks) = ticks_str.parse::<u64>() {
+                    let file_time = ticks.saturating_sub(504_911_232_000_000_000);
+                    candidates.push(format!("{}-{file_time}.osr", row.beatmap_md5));
                 }
+            }
+            if !row.replay_hash.is_empty() {
+                candidates.push(format!("{}.osr", row.replay_hash));
+            }
+            if row.online_score_id > 0 {
+                candidates.push(format!("{}.osr", row.online_score_id));
+            }
+            for cand in candidates {
+                if let Ok(abs) = bb_fs::resolve_case_insensitive_child(r_dir, &cand) {
+                    if is_regular_non_symlink_file(&abs) {
+                        return Some(abs);
+                    }
+                }
+            }
+        }
+    } else if let (Some(l_dir), Some(hash)) = (osu_lazer_dir, row.file_path.as_deref()) {
+        let resolved = resolve_lazer_storage_dir(Path::new(l_dir));
+        if let Some(abs) = bb_osu_db::resolve_lazer_blob_path(&resolved, hash) {
+            if is_regular_non_symlink_file(&abs) {
+                return Some(abs);
             }
         }
     }
     None
+}
+
+fn build_standalone_replay_score_item(
+    path: &Path,
+    file_name: &str,
+    manifest_rel: String,
+) -> BbakScoreItem {
+    if let Ok(hdr) = bb_osu_db::osr_replay::parse_osr_file(path) {
+        let acc = calculate_stable_accuracy(
+            hdr.play_mode,
+            hdr.c300,
+            hdr.c100,
+            hdr.c50,
+            hdr.geki,
+            hdr.katu,
+            hdr.miss,
+            hdr.mods,
+        );
+        let rank = calculate_stable_rank(
+            hdr.play_mode,
+            acc,
+            hdr.c300,
+            hdr.c100,
+            hdr.c50,
+            hdr.geki,
+            hdr.katu,
+            hdr.miss,
+            hdr.mods,
+        )
+        .to_string();
+        let date_str = ticks_to_rfc3339(hdr.date_ticks);
+        let hp_graph = (!hdr.hp_graph.is_empty()).then_some(hdr.hp_graph);
+        let r_hash = hdr.replay_hash;
+        BbakScoreItem {
+            id: if r_hash.is_empty() {
+                file_name.to_string()
+            } else {
+                r_hash.clone()
+            },
+            beatmap_md5: hdr.beatmap_md5,
+            beatmap_online_id: 0,
+            beatmap_set_id: 0,
+            beatmap_set_uuid: None,
+            ruleset_id: hdr.play_mode,
+            player_name: hdr.player_name,
+            total_score: i64::from(hdr.total_score),
+            max_combo: i32::from(hdr.max_combo),
+            accuracy: acc,
+            rank,
+            date: date_str,
+            date_ticks: hdr.date_ticks,
+            mods: hdr.mods,
+            mods_json: None,
+            replay_hash: r_hash,
+            bundled_osr_file: Some(manifest_rel),
+            is_lazer_score: false,
+            c300: hdr.c300,
+            c100: hdr.c100,
+            c50: hdr.c50,
+            geki: hdr.geki,
+            katu: hdr.katu,
+            miss: hdr.miss,
+            perfect: hdr.perfect,
+            online_score_id: hdr.online_score_id,
+            additional_mods: None,
+            score_version: Some(hdr.version),
+            hp_graph,
+        }
+    } else {
+        BbakScoreItem {
+            id: file_name.to_string(),
+            beatmap_md5: String::new(),
+            beatmap_online_id: 0,
+            beatmap_set_id: 0,
+            beatmap_set_uuid: None,
+            ruleset_id: 0,
+            player_name: String::new(),
+            total_score: 0,
+            max_combo: 0,
+            accuracy: 1.0,
+            rank: String::new(),
+            date: String::new(),
+            date_ticks: 0,
+            mods: 0,
+            mods_json: None,
+            replay_hash: String::new(),
+            bundled_osr_file: Some(manifest_rel),
+            is_lazer_score: false,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
+        }
+    }
 }
 
 fn export_standalone_replays_folder(
@@ -70,10 +201,17 @@ fn export_standalone_replays_folder(
     let Some(ref s_dir) = ctx.settings.osu_stable_dir else {
         return Ok(());
     };
-    let replays_folder = PathBuf::from(s_dir).join("Replays");
-    if !replays_folder.is_dir() {
+    let Ok(replays_folder) = bb_fs::resolve_case_insensitive_child(Path::new(s_dir), "Replays")
+    else {
+        return Ok(());
+    };
+    let Ok(folder_meta) = std::fs::symlink_metadata(&replays_folder) else {
+        return Ok(());
+    };
+    if is_symlink_or_reparse(&folder_meta) || !folder_meta.is_dir() {
         return Ok(());
     }
+    let folder_canon = dunce::canonicalize(&replays_folder).ok();
     let Ok(entries) = std::fs::read_dir(&replays_folder) else {
         return Ok(());
     };
@@ -81,10 +219,20 @@ fn export_standalone_replays_folder(
     for entry in entries.flatten() {
         ctx.check_cancelled()?;
         let path = entry.path();
-        if !path.is_file()
-            || !path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("osr"))
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_symlink_or_reparse(&meta) || !meta.is_file() {
+            continue;
+        }
+        if let Some(ref fc) = folder_canon {
+            if !dunce::canonicalize(&path).is_ok_and(|p| p.starts_with(fc)) {
+                continue;
+            }
+        }
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("osr"))
         {
             continue;
         }
@@ -104,133 +252,546 @@ fn export_standalone_replays_folder(
             std::fs::create_dir_all(parent)
                 .map_err(|e| IpcError::new(ErrorCode::IoError, e.to_string()))?;
         }
-        if let Err(err) = std::fs::copy(&path, &dest) {
-            ctx.warnings.push(BackupSkippedItem {
-                kind: BackupObjectKind::ScoreReplay,
-                source: ClientSourceType::Stable,
-                display_name: file_name.to_string(),
-                reason: format!("Failed to copy standalone replay: {err}"),
-            });
-            continue;
-        }
-        let file_len = dest.metadata().map_or(0, |m| m.len());
+        let file_len = match bb_fs::atomic::atomic_copy_file(&path, &dest) {
+            Ok(bytes) => bytes,
+            Err(err @ bb_fs::FsError::DestinationIo { .. }) => return Err(err.into_ipc_error()),
+            Err(err) => {
+                ctx.warnings.push(BackupSkippedItem {
+                    kind: BackupObjectKind::ScoreReplay,
+                    source: ClientSourceType::Stable,
+                    display_name: file_name.to_string(),
+                    reason: format!("Failed to copy standalone replay: {err}"),
+                });
+                continue;
+            }
+        };
         ctx.total_archive_bytes += file_len;
 
-        let (bm_md5, player, date_str, mods, r_hash) =
-            if let Ok(hdr) = bb_osu_db::osr_replay::parse_osr_file(&path) {
-                let d_str = if hdr.date_ticks > 621_355_968_000_000_000 {
-                    let secs = (hdr.date_ticks - 621_355_968_000_000_000) / 10_000_000;
-                    chrono::DateTime::from_timestamp(secs, 0)
-                        .map_or_else(String::new, |dt| dt.format("%Y-%m-%d").to_string())
-                } else {
-                    String::new()
-                };
-                (
-                    hdr.beatmap_md5,
-                    hdr.player_name,
-                    d_str,
-                    hdr.mods,
-                    hdr.replay_hash,
-                )
-            } else {
-                (
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    0,
-                    String::new(),
-                )
-            };
-
-        ctx.manifest_scores.push(BbakScoreItem {
-            id: if r_hash.is_empty() {
-                file_name.to_string()
-            } else {
-                r_hash.clone()
-            },
-            beatmap_md5: bm_md5,
-            beatmap_online_id: 0,
-            beatmap_set_id: 0,
-            ruleset_id: 0,
-            player_name: player,
-            total_score: 0,
-            max_combo: 0,
-            accuracy: 100.0,
-            rank: String::new(),
-            date: date_str,
-            mods,
-            mods_json: None,
-            replay_hash: r_hash,
-            bundled_osr_file: Some(manifest_rel),
-            is_lazer_score: false,
-        });
+        ctx.manifest_scores.push(build_standalone_replay_score_item(
+            &path,
+            file_name,
+            manifest_rel,
+        ));
     }
 
     Ok(())
 }
 
+const fn client_sort_rank(client: ClientSourceType) -> u8 {
+    match client {
+        ClientSourceType::Stable => 0,
+        ClientSourceType::Lazer => 1,
+        ClientSourceType::Hybrid => 2,
+    }
+}
+
+struct PinSetMetadata {
+    folder_name: String,
+    artist: String,
+    title: String,
+    creator: String,
+    lazer_uuid: Option<String>,
+    data_source: String,
+}
+
+fn load_pin_set_metadata(
+    conn: &rusqlite::Connection,
+    set_id: i64,
+    fallback_row: Option<&bb_sqlite::ReplayDependencyRow>,
+) -> Result<PinSetMetadata, IpcError> {
+    let row_opt: Option<(String, String, String, String, Option<String>, String)> = conn
+        .query_row(
+            "SELECT folder_name, artist, title, creator, lazer_uuid, data_source FROM beatmapsets WHERE id = ?1",
+            [set_id],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+
+    if let Some((folder_name, artist, title, creator, lazer_uuid, data_source)) = row_opt {
+        Ok(PinSetMetadata {
+            folder_name: if folder_name.is_empty() {
+                fallback_row
+                    .and_then(|r| r.set_folder_name.clone())
+                    .unwrap_or_default()
+            } else {
+                folder_name
+            },
+            artist: if artist.is_empty() {
+                fallback_row
+                    .and_then(|r| r.beatmap_artist.clone())
+                    .unwrap_or_default()
+            } else {
+                artist
+            },
+            title: if title.is_empty() {
+                fallback_row
+                    .and_then(|r| r.beatmap_title.clone())
+                    .unwrap_or_default()
+            } else {
+                title
+            },
+            creator: if creator.is_empty() {
+                fallback_row
+                    .and_then(|r| r.beatmap_creator.clone())
+                    .unwrap_or_default()
+            } else {
+                creator
+            },
+            lazer_uuid: lazer_uuid.or_else(|| fallback_row.and_then(|r| r.lazer_uuid.clone())),
+            data_source,
+        })
+    } else {
+        Ok(PinSetMetadata {
+            folder_name: fallback_row
+                .and_then(|r| r.set_folder_name.clone())
+                .unwrap_or_default(),
+            artist: fallback_row
+                .and_then(|r| r.beatmap_artist.clone())
+                .unwrap_or_default(),
+            title: fallback_row
+                .and_then(|r| r.beatmap_title.clone())
+                .unwrap_or_default(),
+            creator: fallback_row
+                .and_then(|r| r.beatmap_creator.clone())
+                .unwrap_or_default(),
+            lazer_uuid: fallback_row.and_then(|r| r.lazer_uuid.clone()),
+            data_source: String::new(),
+        })
+    }
+}
+
+fn load_verified_set_beatmaps(
+    conn: &rusqlite::Connection,
+    set_id: i64,
+    verified_md5s: &HashSet<String>,
+) -> Result<Vec<BbakBeatmapItem>, IpcError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT md5, version, mode, id, stars FROM beatmaps WHERE beatmapset_id = ?1 ORDER BY stars ASC",
+        )
+        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+    let rows = stmt
+        .query_map([set_id], |r| {
+            let md5: String = r.get(0)?;
+            let version: String = r.get(1)?;
+            let mode_str: String = r.get(2)?;
+            let bm_id: i64 = r.get(3)?;
+            let stars: f64 = r.get(4)?;
+            Ok(BbakBeatmapItem {
+                md5,
+                diff_name: version,
+                mode: mode_str_to_u8(&mode_str),
+                online_id: i32::try_from(bm_id).unwrap_or(0),
+                star_rating: stars,
+            })
+        })
+        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+
+    let mut out = Vec::new();
+    for item in rows {
+        let bm = item.map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        if verified_md5s.contains(&bm.md5.to_ascii_lowercase()) {
+            out.push(bm);
+        }
+    }
+    Ok(out)
+}
+
+fn display_set_name(artist: &str, title: &str, set_id: i64) -> String {
+    let combined = format!("{} - {}", artist.trim(), title.trim());
+    if combined == "-" {
+        format!("BeatmapSet #{set_id}")
+    } else {
+        combined
+    }
+}
+
+#[allow(clippy::too_many_lines)]
 fn pin_custom_replay_dependencies(
     ctx: &mut MultiBackupContext<'_>,
     partial_root: &Path,
+    filtered_rows: &[bb_sqlite::ReplayDependencyRow],
 ) -> Result<(), IpcError> {
-    for pin in &mut ctx.pinned_dependencies {
-        if (pin.reason == DependencyPinReason::TrainerDiff
-            || pin.reason == DependencyPinReason::LocallyEdited
-            || pin.reason == DependencyPinReason::OutdatedOnline)
-            && pin.bundled_osz_file.is_none()
-        {
-            let set_id = i64::from(pin.beatmap_set_id);
-            if ctx.packaged_set_ids.contains(&set_id) {
+    let mut row_by_md5: HashMap<String, &bb_sqlite::ReplayDependencyRow> = HashMap::new();
+    for row in filtered_rows {
+        row_by_md5
+            .entry(row.beatmap_md5.to_ascii_lowercase())
+            .or_insert(row);
+    }
+
+    #[allow(clippy::type_complexity)]
+    let mut grouped_pins: BTreeMap<(u8, i64, Option<String>), (ClientSourceType, Vec<usize>)> =
+        BTreeMap::new();
+
+    for (idx, pin) in ctx.pinned_dependencies.iter().enumerate() {
+        if !matches!(
+            pin.reason,
+            DependencyPinReason::TrainerDiff
+                | DependencyPinReason::LocallyEdited
+                | DependencyPinReason::OutdatedOnline
+        ) {
+            continue;
+        }
+        let md5_lower = pin.beatmap_md5.to_ascii_lowercase();
+        let (source_client, effective_set_id, lazer_uuid) =
+            if let Some(row) = row_by_md5.get(&md5_lower) {
+                (
+                    row.source_client,
+                    row.local_set_id
+                        .unwrap_or_else(|| i64::from(row.beatmap_set_id)),
+                    row.lazer_uuid.clone(),
+                )
+            } else {
+                let fallback_client = match ctx.request.source_client {
+                    ClientSourceType::Lazer => ClientSourceType::Lazer,
+                    _ => ClientSourceType::Stable,
+                };
+                (fallback_client, i64::from(pin.beatmap_set_id), None)
+            };
+
+        grouped_pins
+            .entry((
+                client_sort_rank(source_client),
+                effective_set_id,
+                lazer_uuid,
+            ))
+            .or_insert_with(|| (source_client, Vec::new()))
+            .1
+            .push(idx);
+    }
+
+    let stable_songs_root = ctx
+        .settings
+        .osu_stable_dir
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|dir| bb_fs::resolve_case_insensitive_child(Path::new(dir), "Songs").ok());
+
+    let mut lazer_cache: Option<(PathBuf, HashMap<String, LazerBeatmapSet>)> = None;
+
+    for ((_, set_id, key_uuid), (source_client, pin_indices)) in grouped_pins {
+        ctx.check_cancelled()?;
+
+        let first_md5 = ctx.pinned_dependencies[pin_indices[0]]
+            .beatmap_md5
+            .to_ascii_lowercase();
+        let fallback_row = row_by_md5.get(&first_md5).copied();
+        let mut meta = load_pin_set_metadata(ctx.conn, set_id, fallback_row)?;
+        // A shared online set ID can refer to different local Lazer versions.
+        // The score's UUID identifies the version whose MD5 we need to preserve.
+        let score_lazer_uuid = if source_client == ClientSourceType::Lazer {
+            key_uuid
+        } else {
+            None
+        };
+        if let Some(uuid) = score_lazer_uuid.as_ref() {
+            meta.lazer_uuid = Some(uuid.clone());
+        }
+        let packaging_source = if score_lazer_uuid.is_some() || meta.data_source == "lazer_db" {
+            ClientSourceType::Lazer
+        } else if meta.data_source == "osu_db" || meta.data_source == "local_scan" {
+            ClientSourceType::Stable
+        } else if meta.folder_name.trim().is_empty() && meta.lazer_uuid.is_some() {
+            ClientSourceType::Lazer
+        } else if meta.lazer_uuid.is_none() && !meta.folder_name.trim().is_empty() {
+            ClientSourceType::Stable
+        } else {
+            source_client
+        };
+        let set_display = display_set_name(&meta.artist, &meta.title, set_id);
+
+        let existing_rel = ctx
+            .packaged_set_paths
+            .get(&(packaging_source, set_id))
+            .or_else(|| ctx.packaged_set_paths.get(&(source_client, set_id)))
+            .cloned()
+            .or_else(|| {
+                if set_id > 0 {
+                    ctx.packaged_set_paths
+                        .get(&(ClientSourceType::Stable, set_id))
+                        .or_else(|| {
+                            ctx.packaged_set_paths
+                                .get(&(ClientSourceType::Lazer, set_id))
+                        })
+                        .cloned()
+                } else {
+                    None
+                }
+            });
+
+        if let Some(rel_path) = existing_rel {
+            let osz_abs_path = bb_fs::resolve_safe_child_path(partial_root, &rel_path)
+                .map_err(|e| e.into_ipc_error())?;
+            let osz_md5s = bb_osu_db::collect_osz_osu_md5s(&osz_abs_path).unwrap_or_default();
+            if pin_indices.iter().all(|idx| {
+                osz_md5s.contains(
+                    &ctx.pinned_dependencies[*idx]
+                        .beatmap_md5
+                        .to_ascii_lowercase(),
+                )
+            }) {
+                for idx in pin_indices {
+                    ctx.pinned_dependencies[idx].bundled_osz_file = Some(rel_path.clone());
+                }
                 continue;
             }
-            let Some(ref stable_dir) = ctx.settings.osu_stable_dir else {
-                continue;
-            };
-            let set_query: Option<(String, String, String)> = ctx
-                .conn
-                .query_row(
-                    "SELECT folder_name, artist, title FROM beatmapsets WHERE id = ?",
-                    [set_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .ok();
-
-            if let Some((f, a, t)) = set_query {
-                let raw_name = format!("{set_id} {a} - {t}.osz");
-                let src_folder = PathBuf::from(stable_dir).join("Songs").join(&f);
-                if src_folder.is_dir() {
-                    let (osz_dest, manifest_rel) = ctx
-                        .allocator
-                        .allocate(
-                            partial_root,
-                            BundleAssetCategory::Beatmaps,
-                            ClientSourceType::Stable,
-                            &raw_name,
-                        )
-                        .map_err(|e| e.into_ipc_error())?;
-                    if let Some(parent) = osz_dest.parent() {
-                        std::fs::create_dir_all(parent)
-                            .map_err(|e| IpcError::new(ErrorCode::IoError, e.to_string()))?;
-                    }
-                    match package_beatmap_osz(&src_folder, &osz_dest) {
-                        Ok(()) => {
-                            if let Ok(meta) = osz_dest.metadata() {
-                                ctx.total_archive_bytes += meta.len();
-                            }
-                            pin.bundled_osz_file = Some(manifest_rel);
-                            ctx.packaged_set_ids.insert(set_id);
-                        }
-                        Err(err) => {
-                            ctx.warnings.push(BackupSkippedItem {
-                                kind: BackupObjectKind::BeatmapSet,
-                                source: ClientSourceType::Stable,
-                                display_name: format!("{a} - {t}"),
-                                reason: format!("Failed to pin replay dependency: {err}"),
-                            });
-                        }
+            if score_lazer_uuid.is_none() {
+                for idx in pin_indices {
+                    let md5_lower = ctx.pinned_dependencies[idx]
+                        .beatmap_md5
+                        .to_ascii_lowercase();
+                    if osz_md5s.contains(&md5_lower) {
+                        ctx.pinned_dependencies[idx].bundled_osz_file = Some(rel_path.clone());
+                    } else {
+                        ctx.pinned_dependencies[idx].bundled_osz_file = None;
+                        ctx.warnings.push(BackupSkippedItem {
+                        kind: BackupObjectKind::BeatmapSet,
+                        source: packaging_source,
+                        display_name: set_display.clone(),
+                        reason: format!(
+                            "MD5 drift: packaged .osz '{rel_path}' no longer contains beatmap {md5_lower}"
+                        ),
+                    });
                     }
                 }
+                continue;
             }
+            // The cached archive belongs to another version. Package the score's
+            // own Lazer set below and verify its MD5 before assigning the pin.
+        }
+
+        let raw_name = format_beatmapset_osz_filename(
+            packaging_source,
+            set_id,
+            meta.lazer_uuid.as_deref(),
+            &meta.artist,
+            &meta.title,
+        );
+
+        let packaged_result: Result<(PathBuf, String), String> =
+            if packaging_source == ClientSourceType::Stable {
+                if meta.folder_name.trim().is_empty() {
+                    Err("Missing folder name metadata for beatmapset".to_string())
+                } else if let Some(ref songs_root) = stable_songs_root {
+                    match bb_fs::resolve_case_insensitive_child(songs_root, &meta.folder_name) {
+                        Ok(src_folder) => {
+                            let folder_ok = std::fs::symlink_metadata(&src_folder)
+                                .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.is_dir());
+                            if folder_ok {
+                                let (osz_dest, manifest_rel) = ctx
+                                    .allocator
+                                    .allocate(
+                                        partial_root,
+                                        BundleAssetCategory::Beatmaps,
+                                        ClientSourceType::Stable,
+                                        &raw_name,
+                                    )
+                                    .map_err(|e| e.into_ipc_error())?;
+                                if let Some(parent) = osz_dest.parent() {
+                                    std::fs::create_dir_all(parent).map_err(|e| {
+                                        IpcError::new(ErrorCode::IoError, e.to_string())
+                                    })?;
+                                }
+                                match package_beatmap_osz(&src_folder, &osz_dest) {
+                                    Ok(()) => Ok((osz_dest, manifest_rel)),
+                                    Err(err @ bb_fs::FsError::DestinationIo { .. }) => {
+                                        let _ = std::fs::remove_file(&osz_dest);
+                                        return Err(err.into_ipc_error());
+                                    }
+                                    Err(err) => {
+                                        let _ = std::fs::remove_file(&osz_dest);
+                                        Err(format!("Failed to pin replay dependency: {err}"))
+                                    }
+                                }
+                            } else {
+                                Err(format!(
+                                    "Beatmap folder not found on disk: {}",
+                                    src_folder.display()
+                                ))
+                            }
+                        }
+                        Err(err) => Err(format!(
+                            "Unsafe beatmap folder path '{}': {err}",
+                            meta.folder_name
+                        )),
+                    }
+                } else {
+                    Err("osu!stable Songs directory not found".to_string())
+                }
+            } else {
+                if lazer_cache.is_none() {
+                    if let Some(ref lazer_dir) = ctx.settings.osu_lazer_dir {
+                        let resolved = resolve_lazer_storage_dir(Path::new(lazer_dir));
+                        let sets = if let Some(reader) = ctx.lazer_reader_override {
+                            reader.read_beatmapsets().map_err(|e| e.into_ipc_error())?
+                        } else {
+                            let realm_path =
+                                bb_fs::resolve_case_insensitive_child(&resolved, "client.realm")
+                                    .map_err(|e| e.into_ipc_error())?;
+                            if !realm_path.is_file() {
+                                return Err(IpcError::new(
+                                    ErrorCode::FileNotFound,
+                                    format!(
+                                        "osu!lazer client.realm not found at {}",
+                                        realm_path.display()
+                                    ),
+                                ));
+                            }
+                            SidecarRealmReader::new(&realm_path)
+                                .read_beatmapsets()
+                                .map_err(|e| e.into_ipc_error())?
+                        };
+                        let map = sets.into_iter().map(|s| (s.id.clone(), s)).collect();
+                        lazer_cache = Some((resolved, map));
+                    }
+                }
+
+                if let Some((ref lazer_root, ref lazer_sets)) = lazer_cache {
+                    if let Some(ref uuid) = meta.lazer_uuid {
+                        if let Some(lset) = lazer_sets.get(uuid) {
+                            let (osz_dest, manifest_rel) = ctx
+                                .allocator
+                                .allocate(
+                                    partial_root,
+                                    BundleAssetCategory::Beatmaps,
+                                    ClientSourceType::Lazer,
+                                    &raw_name,
+                                )
+                                .map_err(|e| e.into_ipc_error())?;
+                            match export_lazer_beatmapset_osz_to_path(lazer_root, lset, &osz_dest) {
+                                Ok(written) => Ok((written, manifest_rel)),
+                                Err(err @ bb_osu_db::OsuDbError::DestinationIo { .. }) => {
+                                    let _ = std::fs::remove_file(&osz_dest);
+                                    return Err(err.into_ipc_error());
+                                }
+                                Err(err) => {
+                                    let _ = std::fs::remove_file(&osz_dest);
+                                    Err(format!("Failed to pin Lazer replay dependency: {err}"))
+                                }
+                            }
+                        } else {
+                            Err(format!("Lazer beatmapset UUID not found: {uuid}"))
+                        }
+                    } else {
+                        Err("Missing Lazer beatmapset UUID metadata".to_string())
+                    }
+                } else {
+                    Err("osu!lazer directory is not configured".to_string())
+                }
+            };
+
+        let (osz_dest, manifest_rel) = match packaged_result {
+            Ok(pair) => pair,
+            Err(reason) => {
+                for idx in pin_indices {
+                    ctx.pinned_dependencies[idx].bundled_osz_file = None;
+                }
+                ctx.warnings.push(BackupSkippedItem {
+                    kind: BackupObjectKind::BeatmapSet,
+                    source: packaging_source,
+                    display_name: set_display,
+                    reason,
+                });
+                continue;
+            }
+        };
+
+        let osz_md5s = match bb_osu_db::collect_osz_osu_md5s(&osz_dest) {
+            Ok(md5s) => md5s,
+            Err(err) => {
+                let _ = std::fs::remove_file(&osz_dest);
+                for idx in pin_indices {
+                    ctx.pinned_dependencies[idx].bundled_osz_file = None;
+                }
+                ctx.warnings.push(BackupSkippedItem {
+                    kind: BackupObjectKind::BeatmapSet,
+                    source: packaging_source,
+                    display_name: set_display,
+                    reason: format!("Failed to verify packaged .osz MD5s: {err}"),
+                });
+                continue;
+            }
+        };
+
+        let mut verified_md5s = HashSet::new();
+        for idx in pin_indices {
+            let md5_lower = ctx.pinned_dependencies[idx]
+                .beatmap_md5
+                .to_ascii_lowercase();
+            if osz_md5s.contains(&md5_lower) {
+                ctx.pinned_dependencies[idx].bundled_osz_file = Some(manifest_rel.clone());
+                verified_md5s.insert(md5_lower);
+            } else {
+                ctx.pinned_dependencies[idx].bundled_osz_file = None;
+                ctx.warnings.push(BackupSkippedItem {
+                    kind: BackupObjectKind::BeatmapSet,
+                    source: packaging_source,
+                    display_name: set_display.clone(),
+                    reason: format!(
+                        "MD5 drift: packaged .osz '{manifest_rel}' no longer contains beatmap {md5_lower}"
+                    ),
+                });
+            }
+        }
+
+        if verified_md5s.is_empty() {
+            let _ = std::fs::remove_file(&osz_dest);
+            continue;
+        }
+
+        if let Ok(file_meta) = osz_dest.metadata() {
+            ctx.total_archive_bytes += file_meta.len();
+        }
+        ctx.packaged_set_paths
+            .entry((packaging_source, set_id))
+            .or_insert_with(|| manifest_rel.clone());
+
+        let manifest_id = normalize_manifest_set_id(set_id);
+        if manifest_id > 0 {
+            if let Some(existing_set) = ctx.manifest_sets.iter_mut().find(|s| s.id == manifest_id) {
+                if existing_set.bundled_osz_file.is_none() {
+                    existing_set.bundled_osz_file = Some(manifest_rel);
+                }
+            } else {
+                let verified_beatmaps =
+                    load_verified_set_beatmaps(ctx.conn, set_id, &verified_md5s)?;
+                ctx.total_beatmaps += verified_beatmaps.len();
+                ctx.manifest_sets.push(BbakSetItemV3 {
+                    id: manifest_id,
+                    artist: meta.artist,
+                    title: meta.title,
+                    creator: meta.creator,
+                    folder_name: (!meta.folder_name.is_empty()).then_some(meta.folder_name),
+                    bundled_osz_file: Some(manifest_rel),
+                    beatmaps: verified_beatmaps,
+                });
+            }
+        } else if !ctx
+            .manifest_sets
+            .iter()
+            .any(|s| s.id == 0 && s.bundled_osz_file.as_deref() == Some(manifest_rel.as_str()))
+        {
+            let verified_beatmaps = load_verified_set_beatmaps(ctx.conn, set_id, &verified_md5s)?;
+            ctx.total_beatmaps += verified_beatmaps.len();
+            ctx.manifest_sets.push(BbakSetItemV3 {
+                id: 0,
+                artist: meta.artist,
+                title: meta.title,
+                creator: meta.creator,
+                folder_name: (!meta.folder_name.is_empty()).then_some(meta.folder_name),
+                bundled_osz_file: Some(manifest_rel),
+                beatmaps: verified_beatmaps,
+            });
         }
     }
 
@@ -239,12 +800,12 @@ fn pin_custom_replay_dependencies(
 
 fn export_single_replay_score(
     ctx: &mut MultiBackupContext<'_>,
-    r: bb_sqlite::ReplayDependencyRow,
+    r: &bb_sqlite::ReplayDependencyRow,
     partial_root: &Path,
     data_r: Option<&Path>,
 ) -> Result<(), IpcError> {
     let src_osr = resolve_source_osr_path(
-        &r,
+        r,
         ctx.settings.osu_stable_dir.as_deref(),
         ctx.settings.osu_lazer_dir.as_deref(),
         data_r,
@@ -281,13 +842,12 @@ fn export_single_replay_score(
             std::fs::create_dir_all(parent)
                 .map_err(|e| IpcError::new(ErrorCode::IoError, e.to_string()))?;
         }
-        match std::fs::copy(&src, &dest_osr) {
-            Ok(_) => {
-                if let Ok(m) = dest_osr.metadata() {
-                    ctx.total_archive_bytes += m.len();
-                }
+        match bb_fs::atomic::atomic_copy_file(&src, &dest_osr) {
+            Ok(bytes) => {
+                ctx.total_archive_bytes += bytes;
                 bundled_osr_file = Some(manifest_rel);
             }
+            Err(err @ bb_fs::FsError::DestinationIo { .. }) => return Err(err.into_ipc_error()),
             Err(err) => {
                 ctx.warnings.push(BackupSkippedItem {
                     kind: BackupObjectKind::ScoreReplay,
@@ -308,82 +868,238 @@ fn export_single_replay_score(
 
     ctx.manifest_scores.push(BbakScoreItem {
         id: r.score_id.clone(),
-        beatmap_md5: r.beatmap_md5,
+        beatmap_md5: r.beatmap_md5.clone(),
         beatmap_online_id: r.beatmap_online_id,
         beatmap_set_id: r.beatmap_set_id,
+        beatmap_set_uuid: r.lazer_uuid.clone(),
         ruleset_id: r.ruleset_id,
-        player_name: r.player_name,
+        player_name: r.player_name.clone(),
         total_score: r.total_score,
         max_combo: r.max_combo,
         accuracy: r.accuracy,
-        rank: r.rank,
-        date: r.date,
+        rank: r.rank.clone(),
+        date: r.date.clone(),
+        date_ticks: r.date_ticks,
         mods: r.mods,
-        mods_json: r.mods_json,
-        replay_hash: r.replay_hash,
+        mods_json: r.mods_json.clone(),
+        replay_hash: r.replay_hash.clone(),
         bundled_osr_file,
         is_lazer_score: r.is_lazer_score,
+        c300: r.c300,
+        c100: r.c100,
+        c50: r.c50,
+        geki: r.geki,
+        katu: r.katu,
+        miss: r.miss,
+        perfect: r.perfect,
+        online_score_id: r.online_score_id,
+        additional_mods: r.additional_mods,
+        score_version: r.score_version,
+        hp_graph: r.hp_graph.clone(),
     });
 
     Ok(())
 }
 
-pub(in crate::commands::multi_backup) fn export_scores_and_replays_step(
-    ctx: &mut MultiBackupContext<'_>,
-) -> Result<(), IpcError> {
-    let Some(partial_root) = ctx.partial_root else {
-        return Ok(());
-    };
+fn auto_populate_missing_score_caches(ctx: &mut MultiBackupContext<'_>) -> Result<(), IpcError> {
+    let check_stable = matches!(
+        ctx.request.source_client,
+        ClientSourceType::Stable | ClientSourceType::Hybrid
+    );
+    let check_lazer = matches!(
+        ctx.request.source_client,
+        ClientSourceType::Lazer | ClientSourceType::Hybrid
+    );
 
-    let scores_count: i64 = ctx
-        .conn
-        .query_row("SELECT COUNT(*) FROM scores", [], |r| r.get(0))
-        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
-
-    if scores_count == 0 {
-        if let Some(ref stable_dir) = ctx.settings.osu_stable_dir {
-            if let Ok(auto_records) = scan_stable_scores_from_disk(Path::new(stable_dir), false) {
-                if !auto_records.is_empty() {
-                    let _ = bb_sqlite::upsert_scores(ctx.conn, &auto_records);
+    if check_stable {
+        let count: i64 = ctx
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM scores WHERE source_client = 'stable'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        if count == 0 {
+            if let Some(ref stable_dir) = ctx.settings.osu_stable_dir {
+                let stable_path = Path::new(stable_dir);
+                if stable_path.is_dir() {
+                    let mut records = scan_stable_scores_from_disk(stable_path, false)?;
+                    if !records.is_empty() {
+                        enrich_scores_from_beatmaps_table(ctx.conn, &mut records)?;
+                        bb_sqlite::replace_scores_by_source(
+                            ctx.conn,
+                            ClientSourceType::Stable,
+                            &records,
+                        )
+                        .map_err(|e| e.into_ipc_error())?;
+                    }
                 }
             }
         }
     }
 
-    let dep_rows =
-        bb_sqlite::query_all_replay_dependencies(ctx.conn).map_err(|e| e.into_ipc_error())?;
-
-    let all_candidates: Vec<bb_core::dependency::ReplayDependencyCandidate> =
-        dep_rows.iter().cloned().map(Into::into).collect();
-    let plan = bb_core::dependency::plan_chot_chan_1(&all_candidates);
-    ctx.pinned_dependencies = plan.pinned_dependencies;
-
-    let included_beatmap_md5s: HashSet<String> = ctx
-        .manifest_sets
-        .iter()
-        .flat_map(|s| s.beatmaps.iter().map(|b| b.md5.to_ascii_lowercase()))
-        .collect();
-
-    let filtered_rows: Vec<bb_sqlite::ReplayDependencyRow> = dep_rows
-        .into_iter()
-        .filter(|r| {
-            if ctx.request.include_orphaned_and_exported_replays || included_beatmap_md5s.is_empty()
-            {
-                true
+    if check_lazer {
+        let count: i64 = ctx
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM scores WHERE source_client = 'lazer'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        if count == 0 {
+            let lazer_scores_opt = if let Some(reader) = ctx.lazer_reader_override {
+                Some(reader.read_scores().map_err(|e| e.into_ipc_error())?)
+            } else if let Some(ref lazer_dir) = ctx.settings.osu_lazer_dir {
+                let resolved = resolve_lazer_storage_dir(Path::new(lazer_dir));
+                let realm_path = bb_fs::resolve_case_insensitive_child(&resolved, "client.realm")
+                    .map_err(|e| e.into_ipc_error())?;
+                if !realm_path.is_file() {
+                    return Err(IpcError::new(
+                        ErrorCode::FileNotFound,
+                        format!(
+                            "osu!lazer client.realm not found at {}",
+                            realm_path.display()
+                        ),
+                    ));
+                }
+                Some(
+                    SidecarRealmReader::new(&realm_path)
+                        .read_scores()
+                        .map_err(|e| e.into_ipc_error())?,
+                )
             } else {
-                included_beatmap_md5s.contains(&r.beatmap_md5.to_ascii_lowercase())
-            }
-        })
-        .collect();
+                None
+            };
 
-    let data_r = ctx
+            if let Some(lazer_scores) = lazer_scores_opt {
+                let mut records = lazer_scores_to_records(lazer_scores);
+                if !records.is_empty() {
+                    enrich_scores_from_beatmaps_table(ctx.conn, &mut records)?;
+                    bb_sqlite::replace_scores_by_source(
+                        ctx.conn,
+                        ClientSourceType::Lazer,
+                        &records,
+                    )
+                    .map_err(|e| e.into_ipc_error())?;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn resolve_collection_selected_md5s(
+    ctx: &MultiBackupContext<'_>,
+) -> Result<HashSet<String>, IpcError> {
+    if ctx
+        .request
+        .selected_collection_keys
+        .as_deref()
+        .is_some_and(<[String]>::is_empty)
+    {
+        return Ok(HashSet::new());
+    }
+
+    let (stable_opt, lazer_opt) = match ctx.request.source_client {
+        ClientSourceType::Stable => (Some(true), Some(false)),
+        ClientSourceType::Lazer => (Some(false), Some(true)),
+        ClientSourceType::Hybrid => (Some(true), Some(true)),
+    };
+
+    let cols = query_grouped_collections(
+        ctx.conn,
+        stable_opt,
+        lazer_opt,
+        ctx.request.selected_collection_keys.as_deref(),
+        false,
+    )?;
+
+    let mut md5s = HashSet::new();
+    for col in cols {
+        for md5 in col.md5_list {
+            md5s.insert(md5.to_ascii_lowercase());
+        }
+    }
+
+    Ok(md5s)
+}
+
+pub(in crate::commands::multi_backup) fn export_scores_and_replays_step(
+    ctx: &mut MultiBackupContext<'_>,
+) -> Result<(), IpcError> {
+    let stable_dir = ctx
         .settings
         .osu_stable_dir
         .as_deref()
-        .map(|s| PathBuf::from(s).join("Data").join("r"));
+        .filter(|s| !s.trim().is_empty())
+        .map(Path::new);
+    let lazer_dir = ctx
+        .settings
+        .osu_lazer_dir
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(Path::new);
+    (ctx.process_guard_fn)(ctx.request.source_client, stable_dir, lazer_dir)
+        .map_err(|e| e.into_ipc_error())?;
+
+    let Some(partial_root) = ctx.partial_root else {
+        return Ok(());
+    };
+
+    auto_populate_missing_score_caches(ctx)?;
+
+    let filtered_rows = if let Some(ref ids) = ctx.request.selected_set_ids {
+        bb_sqlite::query_replay_dependencies_for_backup(
+            ctx.conn,
+            ctx.request.source_client,
+            Some(ids.as_slice()),
+            ctx.request.include_orphaned_and_exported_replays,
+        )
+        .map_err(|e| e.into_ipc_error())?
+    } else if ctx.request.filter_beatmaps_by_collections {
+        let collection_md5s = resolve_collection_selected_md5s(ctx)?;
+        let all_rows = bb_sqlite::query_replay_dependencies_for_backup(
+            ctx.conn,
+            ctx.request.source_client,
+            None,
+            ctx.request.include_orphaned_and_exported_replays,
+        )
+        .map_err(|e| e.into_ipc_error())?;
+        all_rows
+            .into_iter()
+            .filter(|row| {
+                collection_md5s.contains(&row.beatmap_md5.to_ascii_lowercase())
+                    || (ctx.request.include_orphaned_and_exported_replays
+                        && row.local_beatmap_id.is_none())
+            })
+            .collect()
+    } else {
+        bb_sqlite::query_replay_dependencies_for_backup(
+            ctx.conn,
+            ctx.request.source_client,
+            None,
+            ctx.request.include_orphaned_and_exported_replays,
+        )
+        .map_err(|e| e.into_ipc_error())?
+    };
+
+    let filtered_candidates: Vec<bb_core::dependency::ReplayDependencyCandidate> =
+        filtered_rows.iter().cloned().map(Into::into).collect();
+    let plan = bb_core::dependency::plan_chot_chan_1(&filtered_candidates);
+    ctx.pinned_dependencies = plan.pinned_dependencies;
+
+    let data_r = stable_dir
+        .and_then(|s| bb_fs::resolve_case_insensitive_child(s, "Data/r").ok())
+        .filter(|p| {
+            std::fs::symlink_metadata(p)
+                .is_ok_and(|meta| !is_symlink_or_reparse(&meta) && meta.is_dir())
+        });
 
     let total_candidates = filtered_rows.len();
-    for (idx, r) in filtered_rows.into_iter().enumerate() {
+    for (idx, r) in filtered_rows.iter().enumerate() {
         ctx.check_cancelled()?;
 
         export_single_replay_score(ctx, r, partial_root, data_r.as_deref())?;
@@ -399,12 +1115,17 @@ pub(in crate::commands::multi_backup) fn export_scores_and_replays_step(
         }
     }
 
-    if ctx.request.include_orphaned_and_exported_replays {
+    if ctx.request.include_orphaned_and_exported_replays
+        && matches!(
+            ctx.request.source_client,
+            ClientSourceType::Stable | ClientSourceType::Hybrid
+        )
+    {
         export_standalone_replays_folder(ctx, partial_root)?;
     }
 
     // Chốt chặn 1: Auto-package custom diffs for replays even if backup_local_beatmaps was false
-    pin_custom_replay_dependencies(ctx, partial_root)?;
+    pin_custom_replay_dependencies(ctx, partial_root, &filtered_rows)?;
 
     Ok(())
 }

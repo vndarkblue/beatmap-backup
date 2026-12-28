@@ -130,6 +130,7 @@ fn sample_beatmap_record(md5: &str, id: i64, set_id: i64, diff: &str) -> Beatmap
         last_played: 0,
         highest_grade: None,
         data_source: BeatmapSource::OsuDb,
+        is_locally_modified: false,
     }
 }
 

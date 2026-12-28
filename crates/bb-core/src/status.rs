@@ -107,6 +107,18 @@ pub const fn lazer_status_label(status: i32) -> &'static str {
     }
 }
 
+/// Whether the raw Stable status indicates a locally modified map.
+#[must_use]
+pub const fn is_locally_modified_stable_byte(byte: u8) -> bool {
+    byte == 1
+}
+
+/// Whether the raw Lazer status indicates a locally modified map.
+#[must_use]
+pub const fn is_locally_modified_lazer_int(status: i32) -> bool {
+    status == -4
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

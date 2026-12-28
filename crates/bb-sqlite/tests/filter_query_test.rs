@@ -100,6 +100,7 @@ fn make_dummy_map(
         last_played: 1_700_000_100,
         highest_grade: Some("S".to_string()),
         data_source,
+        is_locally_modified: false,
     }
 }
 

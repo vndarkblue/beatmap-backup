@@ -274,6 +274,9 @@
       "pinningBannerTitle": "リプレイ用ビートマップの保持",
       "pinningBanner": "{count} 個のカスタム・変更ビートマップを同梱し、リプレイを再生可能に保ちます。"
     },
+    "scores": {
+      "scanError": "スコアのスキャンに失敗しました: {error}"
+    },
     "skins": {
       "title": "スキンバックアップ",
       "subtitle": "osu!stableおよびosu!lazerのスキンを管理し、.oskとしてバックアップします。",

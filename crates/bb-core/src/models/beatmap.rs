@@ -198,6 +198,8 @@ pub struct BeatmapRecord {
     pub last_played: i64,
     pub highest_grade: Option<String>,
     pub data_source: BeatmapSource,
+    #[serde(default)]
+    pub is_locally_modified: bool,
 }
 
 /// Lightweight summary of a difficulty for display in the UI.

@@ -124,13 +124,13 @@ pub fn upsert_beatmapsets(
                     bpm, min_bpm, max_bpm, total_length, hit_length,
                     total_duration_ms, playable_duration_ms, drain_duration_ms,
                     circles, sliders, spinners, max_combo, osu_filename,
-                    status, played, last_played, highest_grade, data_source
+                    status, played, last_played, highest_grade, data_source, is_locally_modified
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
                     ?11, ?12, ?13, ?14, ?15,
                     ?16, ?17, ?18,
                     ?19, ?20, ?21, ?22, ?23,
-                    ?24, ?25, ?26, ?27, ?28
+                    ?24, ?25, ?26, ?27, ?28, ?29
                 )
                 ",
             )?,
@@ -163,7 +163,8 @@ pub fn upsert_beatmapsets(
                     played = ?25,
                     last_played = ?26,
                     highest_grade = COALESCE(?27, highest_grade),
-                    data_source = ?28
+                    data_source = ?28,
+                    is_locally_modified = ?29
                 WHERE md5 = ?1
                 ",
             )?,
@@ -325,6 +326,7 @@ fn upsert_single_beatmap(
                 bm.last_played,
                 bm.highest_grade,
                 bm.data_source.as_str(),
+                i32::from(bm.is_locally_modified),
             ])?;
             Ok((1, 0))
         }
@@ -363,6 +365,7 @@ fn upsert_single_beatmap(
                     bm.last_played,
                     bm.highest_grade,
                     bm.data_source.as_str(),
+                    i32::from(bm.is_locally_modified),
                 ])?;
             } else {
                 // Lower priority: never overwrite existing stars, ar/cs/hp/od, bpm, or status

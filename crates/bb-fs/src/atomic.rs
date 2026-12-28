@@ -1,9 +1,79 @@
 use crate::error::FsError;
-use std::fs::{self, File};
-use std::io::Write;
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
+
+static COPY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn create_copy_temp(parent: &Path) -> Result<(PathBuf, File), FsError> {
+    for _ in 0..64 {
+        let seq = COPY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!(".copy.{}.{seq}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(source) => return Err(FsError::DestinationIo { path, source }),
+        }
+    }
+    Err(FsError::DestinationIo {
+        path: parent.to_path_buf(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Unable to allocate temporary file",
+        ),
+    })
+}
+
+/// Streams a file to a sibling temporary file and atomically replaces the target.
+/// Source failures and destination failures are reported separately.
+///
+/// # Errors
+/// Returns `UnreadableSourceAsset` for source reads and `DestinationIo` for writes.
+pub fn atomic_copy_file(source_path: &Path, target_path: &Path) -> Result<u64, FsError> {
+    let source_error = |err: std::io::Error| FsError::UnreadableSourceAsset {
+        path: source_path.to_path_buf(),
+        reason: err.to_string(),
+    };
+    let destination_error = |source| FsError::DestinationIo {
+        path: target_path.to_path_buf(),
+        source,
+    };
+    let mut source = File::open(source_path).map_err(source_error)?;
+    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(destination_error)?;
+    let (temp, mut target) = create_copy_temp(parent)?;
+    let result = (|| -> Result<u64, FsError> {
+        let mut buffer = vec![0_u8; 64 * 1024];
+        let mut total = 0;
+        loop {
+            let count = source.read(&mut buffer).map_err(source_error)?;
+            if count == 0 {
+                break;
+            }
+            target
+                .write_all(&buffer[..count])
+                .map_err(destination_error)?;
+            total += count as u64;
+        }
+        target.sync_all().map_err(destination_error)?;
+        Ok(total)
+    })();
+    drop(target);
+    let result = result.and_then(|count| {
+        atomic_rename_file(&temp, target_path).map_err(|err| match err {
+            FsError::Io(source) => destination_error(source),
+            other => other,
+        })?;
+        Ok(count)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
 
 /// Atomically writes content to `target_path` via a temporary sibling file and atomic rename.
 ///

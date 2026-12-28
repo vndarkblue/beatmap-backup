@@ -17,15 +17,28 @@ pub(super) fn count_dir_entries_matching<P: AsRef<Path>>(
     is_file: bool,
     ext: Option<&str>,
 ) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let dir_path = dir.as_ref();
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir_path) else {
+        return 0;
+    };
+    if is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(dir_path) else {
         return 0;
     };
     entries
         .filter_map(Result::ok)
         .filter(|e| {
             let p = e.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                return false;
+            };
+            if is_symlink_or_reparse(&meta) {
+                return false;
+            }
             if is_file {
-                if !p.is_file() {
+                if !meta.is_file() {
                     return false;
                 }
                 if let Some(expected_ext) = ext {
@@ -36,10 +49,25 @@ pub(super) fn count_dir_entries_matching<P: AsRef<Path>>(
                     true
                 }
             } else {
-                p.is_dir()
+                meta.is_dir()
             }
         })
         .count()
+}
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 struct SourceCounts {
@@ -115,7 +143,9 @@ fn apply_stable_disk_fallbacks(
     counts: &mut SourceCounts,
 ) {
     let stable_dir = PathBuf::from(stable_dir_str);
-    let db_file = stable_dir.join("osu!.db");
+    let Ok(db_file) = bb_fs::resolve_case_insensitive_child(&stable_dir, "osu!.db") else {
+        return;
+    };
     if !db_file.exists() {
         return;
     }
@@ -137,13 +167,16 @@ fn apply_stable_disk_fallbacks(
         }
 
         if counts.score_count.is_none() {
-            let scores_db_file = stable_dir.join("scores.db");
-            if scores_db_file.exists() {
-                if let Ok(scores_db) = read_stable_scores_db(&scores_db_file, false) {
-                    let sc = scores_db.total_scores_count();
-                    if sc > 0 {
-                        counts.score_count = Some(sc);
-                        let _ = set_meta(conn, "stable_score_count", &sc.to_string());
+            if let Ok(scores_db_file) =
+                bb_fs::resolve_case_insensitive_child(&stable_dir, "scores.db")
+            {
+                if scores_db_file.exists() {
+                    if let Ok(scores_db) = read_stable_scores_db(&scores_db_file, false) {
+                        let sc = scores_db.total_scores_count();
+                        if sc > 0 {
+                            counts.score_count = Some(sc);
+                            let _ = set_meta(conn, "stable_score_count", &sc.to_string());
+                        }
                     }
                 }
             }
@@ -151,19 +184,22 @@ fn apply_stable_disk_fallbacks(
     }
 
     if counts.skin_count.is_none() {
-        let skins_c = count_dir_entries_matching(stable_dir.join("Skins"), false, None);
-        if skins_c > 0 {
-            counts.skin_count = Some(skins_c);
-            let _ = set_meta(conn, "stable_skin_count", &skins_c.to_string());
+        if let Ok(skins_dir) = bb_fs::resolve_case_insensitive_child(&stable_dir, "Skins") {
+            let skins_c = count_dir_entries_matching(skins_dir, false, None);
+            if skins_c > 0 {
+                counts.skin_count = Some(skins_c);
+                let _ = set_meta(conn, "stable_skin_count", &skins_c.to_string());
+            }
         }
     }
 
     if counts.replay_count.is_none() {
-        let replays_c =
-            count_dir_entries_matching(stable_dir.join("Data").join("r"), true, Some("osr"));
-        if replays_c > 0 {
-            counts.replay_count = Some(replays_c);
-            let _ = set_meta(conn, "stable_replay_count", &replays_c.to_string());
+        if let Ok(data_r_dir) = bb_fs::resolve_case_insensitive_child(&stable_dir, "Data/r") {
+            let replays_c = count_dir_entries_matching(data_r_dir, true, Some("osr"));
+            if replays_c > 0 {
+                counts.replay_count = Some(replays_c);
+                let _ = set_meta(conn, "stable_replay_count", &replays_c.to_string());
+            }
         }
     }
 }
@@ -281,7 +317,9 @@ pub async fn get_library_stats(state: State<'_, AppState>) -> Result<LibraryStat
         }
 
         if let Some(ref stable_dir_str) = settings.osu_stable_dir {
-            let db_file = PathBuf::from(stable_dir_str).join("osu!.db");
+            let stable_root = PathBuf::from(stable_dir_str);
+            let db_file = bb_fs::resolve_case_insensitive_child(&stable_root, "osu!.db")
+                .unwrap_or_else(|_| stable_root.join("osu!.db"));
             lib_stats.stable_source = Some(build_database_source_info(
                 &db_file,
                 stable_counts,

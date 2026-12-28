@@ -121,7 +121,7 @@ fn tc01_migration_v5_to_v6_is_atomic_backfills_catalog_and_enforces_strict_check
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, "7");
+    assert_eq!(version, "8");
 
     let mut stmt = conn
         .prepare("SELECT collection_name, collection_source FROM collection_catalog ORDER BY collection_source, collection_name")
@@ -197,7 +197,7 @@ fn tc01_migration_v5_to_v6_is_atomic_backfills_catalog_and_enforces_strict_check
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(v4_after, "7");
+    assert_eq!(v4_after, "8");
 
     // (c) Atomic rollback safety: injected failure during migration preserves v5 version & rows
     let fail_conn = seed_v5_db();

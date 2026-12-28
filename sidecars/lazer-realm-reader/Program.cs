@@ -331,6 +331,8 @@ class Program
                         writer.WriteNumber("legacy_online_id", s.LegacyOnlineID);
                         writer.WriteString("beatmap_md5", s.BeatmapInfo?.MD5Hash ?? "");
                         writer.WriteNumber("beatmap_online_id", s.BeatmapInfo?.OnlineID ?? -1);
+                        writer.WriteNumber("beatmap_set_id", s.BeatmapInfo?.BeatmapSet?.OnlineID ?? -1);
+                        writer.WriteString("beatmap_set_uuid", s.BeatmapInfo?.BeatmapSet?.ID.ToString() ?? "");
                         writer.WriteString("beatmap_hash", s.BeatmapHash ?? "");
                         writer.WriteNumber("ruleset_id", s.Ruleset?.OnlineID ?? 0);
                         writer.WriteString("ruleset_short_name", s.Ruleset?.ShortName ?? "osu");

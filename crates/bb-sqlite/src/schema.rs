@@ -3,7 +3,7 @@ use crate::normalize::register_normalize_function;
 use rusqlite::Connection;
 
 /// Current database schema version.
-pub const CURRENT_SCHEMA_VERSION: i32 = 7;
+pub const CURRENT_SCHEMA_VERSION: i32 = 8;
 
 /// Initializes SQLite database settings, registers scalar functions, and runs schema migrations.
 ///
@@ -399,7 +399,230 @@ fn run_migrations(conn: &Connection, current_version: i32) -> Result<(), SqliteE
             return Err(error);
         }
         conn.execute_batch("RELEASE migration_v7")?;
-        return Ok(());
+    }
+
+    if current_version < 8 {
+        conn.execute_batch("SAVEPOINT migration_v8")?;
+        let migration = (|| -> Result<(), SqliteError> {
+            conn.execute_batch(
+                r"
+                CREATE TABLE IF NOT EXISTS beatmaps (
+                    md5                  TEXT PRIMARY KEY,
+                    id                   INTEGER NOT NULL DEFAULT 0,
+                    beatmapset_id        INTEGER NOT NULL REFERENCES beatmapsets(id) ON DELETE CASCADE,
+                    version              TEXT NOT NULL DEFAULT '',
+                    mode                 TEXT NOT NULL DEFAULT 'osu',
+                    stars                REAL NOT NULL DEFAULT 0,
+                    ar                   REAL NOT NULL DEFAULT 0,
+                    cs                   REAL NOT NULL DEFAULT 0,
+                    hp                   REAL NOT NULL DEFAULT 0,
+                    od                   REAL NOT NULL DEFAULT 0,
+                    bpm                  REAL NOT NULL DEFAULT 0,
+                    min_bpm              REAL NOT NULL DEFAULT 0,
+                    max_bpm              REAL NOT NULL DEFAULT 0,
+                    total_length         INTEGER NOT NULL DEFAULT 0,
+                    hit_length           INTEGER NOT NULL DEFAULT 0,
+                    circles              INTEGER NOT NULL DEFAULT 0,
+                    sliders              INTEGER NOT NULL DEFAULT 0,
+                    spinners             INTEGER NOT NULL DEFAULT 0,
+                    max_combo            INTEGER DEFAULT NULL,
+                    osu_filename         TEXT NOT NULL DEFAULT '',
+                    status               TEXT NOT NULL DEFAULT 'unranked',
+                    played               INTEGER NOT NULL DEFAULT 0,
+                    last_played          INTEGER NOT NULL DEFAULT 0,
+                    highest_grade        TEXT DEFAULT NULL,
+                    data_source          TEXT NOT NULL DEFAULT 'local_scan',
+                    total_duration_ms    INTEGER DEFAULT NULL,
+                    playable_duration_ms INTEGER DEFAULT NULL,
+                    drain_duration_ms    INTEGER DEFAULT NULL,
+                    is_locally_modified  INTEGER NOT NULL DEFAULT 0
+                );
+                ",
+            )?;
+
+            let has_locally_modified: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('beatmaps') WHERE name = 'is_locally_modified'",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_locally_modified == 0 {
+                conn.execute_batch(
+                    "ALTER TABLE beatmaps ADD COLUMN is_locally_modified INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+
+            conn.execute_batch(
+                r"
+                CREATE TABLE IF NOT EXISTS scores (
+                    id                TEXT PRIMARY KEY,
+                    beatmap_md5       TEXT NOT NULL,
+                    beatmap_online_id INTEGER NOT NULL,
+                    beatmap_set_id    INTEGER NOT NULL,
+                    ruleset_id        INTEGER NOT NULL,
+                    player_name       TEXT NOT NULL,
+                    total_score       INTEGER NOT NULL,
+                    max_combo         INTEGER NOT NULL,
+                    accuracy          REAL NOT NULL,
+                    rank              TEXT NOT NULL,
+                    date              TEXT NOT NULL,
+                    mods              INTEGER NOT NULL,
+                    mods_json         TEXT,
+                    replay_hash       TEXT NOT NULL,
+                    file_path         TEXT,
+                    is_lazer_score    INTEGER NOT NULL,
+                    source_client     TEXT NOT NULL DEFAULT 'stable',
+                    date_ticks        INTEGER NOT NULL DEFAULT 0,
+                    c300              INTEGER NOT NULL DEFAULT 0,
+                    c100              INTEGER NOT NULL DEFAULT 0,
+                    c50               INTEGER NOT NULL DEFAULT 0,
+                    geki              INTEGER NOT NULL DEFAULT 0,
+                    katu              INTEGER NOT NULL DEFAULT 0,
+                    miss              INTEGER NOT NULL DEFAULT 0,
+                    perfect           INTEGER NOT NULL DEFAULT 0,
+                    online_score_id   INTEGER NOT NULL DEFAULT 0,
+                    additional_mods   REAL DEFAULT NULL,
+                    score_version     INTEGER DEFAULT NULL,
+                    hp_graph          TEXT DEFAULT NULL,
+                    beatmap_set_uuid  TEXT DEFAULT NULL
+                );
+                ",
+            )?;
+
+            let score_columns: [(&str, &str); 14] = [
+                ("source_client", "TEXT NOT NULL DEFAULT 'stable'"),
+                ("date_ticks", "INTEGER NOT NULL DEFAULT 0"),
+                ("c300", "INTEGER NOT NULL DEFAULT 0"),
+                ("c100", "INTEGER NOT NULL DEFAULT 0"),
+                ("c50", "INTEGER NOT NULL DEFAULT 0"),
+                ("geki", "INTEGER NOT NULL DEFAULT 0"),
+                ("katu", "INTEGER NOT NULL DEFAULT 0"),
+                ("miss", "INTEGER NOT NULL DEFAULT 0"),
+                ("perfect", "INTEGER NOT NULL DEFAULT 0"),
+                ("online_score_id", "INTEGER NOT NULL DEFAULT 0"),
+                ("additional_mods", "REAL DEFAULT NULL"),
+                ("score_version", "INTEGER DEFAULT NULL"),
+                ("hp_graph", "TEXT DEFAULT NULL"),
+                ("beatmap_set_uuid", "TEXT DEFAULT NULL"),
+            ];
+            for (col_name, col_def) in score_columns {
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('scores') WHERE name = ?1",
+                    [col_name],
+                    |r| r.get(0),
+                )?;
+                if count == 0 {
+                    conn.execute_batch(&format!(
+                        "ALTER TABLE scores ADD COLUMN {col_name} {col_def};"
+                    ))?;
+                }
+            }
+
+            conn.execute_batch(
+                r"
+                UPDATE scores
+                SET source_client = CASE WHEN is_lazer_score != 0 THEN 'lazer' ELSE 'stable' END;
+
+                CREATE INDEX IF NOT EXISTS idx_scores_beatmap_md5 ON scores(beatmap_md5);
+                CREATE INDEX IF NOT EXISTS idx_scores_replay_hash ON scores(replay_hash);
+                CREATE INDEX IF NOT EXISTS idx_scores_beatmap_set_id ON scores(beatmap_set_id);
+                CREATE INDEX IF NOT EXISTS idx_scores_player_name ON scores(player_name);
+                CREATE INDEX IF NOT EXISTS idx_scores_source_client ON scores(source_client);
+
+                DELETE FROM meta WHERE key IN (
+                    'stable_synced_mtime_ms',
+                    'stable_synced_size_bytes',
+                    'lazer_synced_mtime_ms',
+                    'lazer_synced_size_bytes'
+                );
+
+                DROP VIEW IF EXISTS view_replay_dependencies;
+                CREATE VIEW view_replay_dependencies AS
+                SELECT
+                    s.id AS score_id,
+                    s.beatmap_md5,
+                    s.beatmap_online_id,
+                    s.beatmap_set_id,
+                    s.ruleset_id,
+                    s.player_name,
+                    s.total_score,
+                    s.max_combo,
+                    s.accuracy,
+                    s.rank,
+                    s.date,
+                    s.mods,
+                    s.mods_json,
+                    s.replay_hash,
+                    s.file_path,
+                    s.is_lazer_score,
+                    b.id AS local_beatmap_id,
+                    b.beatmapset_id AS local_set_id,
+                    b.version AS diff_name,
+                    b.status AS local_status,
+                    bs.title AS beatmap_title,
+                    bs.artist AS beatmap_artist,
+                    bs.creator AS beatmap_creator,
+                    bs.folder_name AS set_folder_name,
+                    CASE
+                        WHEN b.md5 IS NULL THEN 'orphaned_local'
+                        WHEN (
+                            b.version LIKE '%[%.%x%'
+                            OR b.version LIKE '%[%x]%'
+                            OR b.version LIKE '%[1.%'
+                            OR b.version LIKE '%[0.%'
+                            OR b.version LIKE '%[2.%'
+                            OR b.version LIKE '%bpm]%'
+                            OR b.version LIKE '%BPM]%'
+                            OR b.version LIKE '%[200bpm]%'
+                            OR b.version LIKE '%[1.2x%'
+                            OR b.version LIKE '%1.2x%'
+                            OR b.version LIKE '%200bpm%'
+                            OR LOWER(b.version) LIKE '%trainer%'
+                            OR LOWER(b.version) LIKE '%speed%'
+                            OR LOWER(b.version) LIKE '%pitch%'
+                        ) THEN 'trainer_diff'
+                        WHEN (
+                            COALESCE(b.is_locally_modified, 0) = 1
+                            OR LOWER(b.status) = 'locallymodified'
+                            OR b.status = '0'
+                            OR b.beatmapset_id <= 0
+                            OR s.beatmap_set_id < 0
+                        ) THEN 'locally_edited'
+                        WHEN (
+                            b.beatmapset_id > 0
+                            AND b.id > 0
+                            AND LOWER(b.status) IN ('ranked', 'approved', 'qualified', 'loved', 'pending', 'graveyard')
+                        ) THEN 'clean_online'
+                        ELSE 'outdated_online'
+                    END AS pin_reason,
+                    s.source_client,
+                    s.date_ticks,
+                    s.c300,
+                    s.c100,
+                    s.c50,
+                    s.geki,
+                    s.katu,
+                    s.miss,
+                    s.perfect,
+                    s.online_score_id,
+                    s.additional_mods,
+                    s.score_version,
+                    s.hp_graph,
+                    COALESCE(b.is_locally_modified, 0) AS is_locally_modified,
+                    COALESCE(NULLIF(s.beatmap_set_uuid, ''), bs.lazer_uuid) AS lazer_uuid
+                FROM scores s
+                LEFT JOIN beatmaps b ON s.beatmap_md5 = b.md5
+                LEFT JOIN beatmapsets bs ON b.beatmapset_id = bs.id;
+                ",
+            )?;
+
+            set_meta(conn, "schema_version", "8")?;
+            Ok(())
+        })();
+        if let Err(error) = migration {
+            conn.execute_batch("ROLLBACK TO migration_v8; RELEASE migration_v8")?;
+            return Err(error);
+        }
+        conn.execute_batch("RELEASE migration_v8")?;
     }
 
     Ok(())

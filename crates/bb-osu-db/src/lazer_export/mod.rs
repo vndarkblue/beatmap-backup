@@ -143,12 +143,20 @@ fn write_lazer_named_files_zip(
 
     if let Some(parent) = target_path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
+            fs::create_dir_all(parent).map_err(|source| OsuDbError::DestinationIo {
+                path: parent.to_path_buf(),
+                source,
+            })?;
         }
     }
 
     let archive_bytes = zip_buffer.into_inner();
-    bb_fs::atomic_write_file(target_path, &archive_bytes)?;
+    bb_fs::atomic_write_file(target_path, &archive_bytes).map_err(|err| {
+        OsuDbError::DestinationIo {
+            path: target_path.to_path_buf(),
+            source: std::io::Error::other(err.to_string()),
+        }
+    })?;
 
     Ok(target_path.to_path_buf())
 }

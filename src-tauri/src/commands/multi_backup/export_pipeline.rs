@@ -20,7 +20,7 @@ use bb_fs::process::ensure_osu_client_not_running;
 use bb_fs::{BundlePathAllocator, StagingBundleGuard};
 use bb_osu_db::lazer_realm::resolve_lazer_storage_dir;
 use bb_osu_db::LazerDatabaseReader;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::State;
@@ -287,7 +287,7 @@ pub fn execute_unified_backup_with_lazer_reader(
                     manifest_scores: Vec::new(),
                     manifest_collections: Vec::new(),
                     pinned_dependencies: Vec::new(),
-                    packaged_set_ids: HashSet::new(),
+                    packaged_set_paths: HashMap::new(),
                 };
 
                 if request.include_beatmaps {
@@ -354,7 +354,7 @@ pub fn execute_unified_backup_with_lazer_reader(
                     manifest_scores: Vec::new(),
                     manifest_collections: Vec::new(),
                     pinned_dependencies: Vec::new(),
-                    packaged_set_ids: HashSet::new(),
+                    packaged_set_paths: HashMap::new(),
                 };
 
                 // Emit initial stage after `.partial` exists on disk so mid-flight cancels can abort cleanly.

@@ -47,6 +47,7 @@ pub fn create_ipc_builder() -> tauri_specta::Builder<tauri::Wry> {
             multi_backup::get_cached_skins,
             multi_backup::scan_skins,
             multi_backup::scan_scores,
+            multi_backup::preview_score_backup_scope,
             multi_backup::run_unified_backup,
             multi_backup::cancel_multi_backup,
             // Restore commands

@@ -142,7 +142,7 @@
 
               <div v-if="backupSelectedMapReplays" class="mt-3 space-y-2.5">
                 <!-- Chốt chặn 1 Pinning Banner -->
-                <DependencyPinningBanner :count="pinnedCustomCount" class="mb-2" />
+                <DependencyPinningBanner :count="filteredPinnedCount" class="mb-2" />
 
                 <!-- Sub-toggle: Orphaned & Exported Replays -->
                 <UiSwitch
@@ -225,19 +225,17 @@ const props = withDefaults(
   defineProps<{
     currentLocale: string
     isStablePathValid?: boolean
-  isLazerPathValid?: boolean
-  modelValueStable: boolean
+    isLazerPathValid?: boolean
+    modelValueStable: boolean
     modelValueLazer: boolean
     modelValueOnlineIds: boolean
     modelValueLocalBeatmaps: boolean
     modelValueBackupSelectedMapReplays: boolean
     modelValueIncludeOrphanedAndExportedReplays: boolean
-    pinnedCustomCount?: number
   }>(),
   {
     isStablePathValid: true,
-    isLazerPathValid: true,
-    pinnedCustomCount: 0
+    isLazerPathValid: true
   }
 )
 
@@ -309,6 +307,7 @@ const {
   oszPackagingScope,
   isBundleExport,
   filteredEstimateText,
+  filteredPinnedCount,
   isExporting,
   isCancelling,
   exportPercent,
@@ -531,6 +530,7 @@ watch(
     backupLocalBeatmaps,
     oszPackagingScope,
     backupSelectedMapReplays,
+    includeOrphanedAndExportedReplays,
     stableBackup,
     lazerBackup
   ],

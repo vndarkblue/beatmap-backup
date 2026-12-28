@@ -5,8 +5,11 @@ use crate::scores_db::{
 };
 use bb_core::dependency::ChotChan2Plan;
 use bb_core::models::restore::{RestoreExecutionOptions, ScoreMergePolicy};
+use bb_core::score_calc::iso_date_to_ticks;
 use bb_fs::atomic::atomic_write_file;
-use bb_fs::path_guards::{resolve_safe_child_path, sanitize_archive_filename};
+use bb_fs::path_guards::{
+    resolve_case_insensitive_child, resolve_safe_child_path, sanitize_archive_filename,
+};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -162,31 +165,53 @@ fn build_stable_score_entry(
             hp_graph: hdr.hp_graph,
             date_ticks: hdr.date_ticks,
             online_score_id: hdr.online_score_id,
-            additional_mods: None,
+            additional_mods: safe_score.additional_mods,
         }
     } else {
+        let date_ticks = if safe_score.date_ticks > 0 {
+            safe_score.date_ticks
+        } else {
+            iso_date_to_ticks(&safe_score.date)
+        };
         StableScoreEntry {
             play_mode: safe_score.ruleset_id,
-            version: 20_250_108,
+            version: safe_score.score_version.unwrap_or(20_250_108),
             beatmap_md5: safe_score.beatmap_md5.clone(),
             player_name: safe_score.player_name.clone(),
             replay_hash: safe_score.replay_hash.clone(),
-            c300: 0,
-            c100: 0,
-            c50: 0,
-            geki: 0,
-            katu: 0,
-            miss: 0,
-            total_score: i32::try_from(safe_score.total_score).unwrap_or(0),
-            max_combo: i16::try_from(safe_score.max_combo).unwrap_or(0),
-            perfect: false,
+            c300: safe_score.c300,
+            c100: safe_score.c100,
+            c50: safe_score.c50,
+            geki: safe_score.geki,
+            katu: safe_score.katu,
+            miss: safe_score.miss,
+            total_score: i32::try_from(safe_score.total_score.clamp(0, i64::from(i32::MAX)))
+                .unwrap_or(i32::MAX),
+            max_combo: i16::try_from(safe_score.max_combo.clamp(0, i32::from(i16::MAX)))
+                .unwrap_or(i16::MAX),
+            perfect: safe_score.perfect,
             mods: safe_score.mods,
-            hp_graph: String::new(),
-            date_ticks: 0,
-            online_score_id: 0,
-            additional_mods: None,
+            hp_graph: safe_score.hp_graph.clone().unwrap_or_default(),
+            date_ticks,
+            online_score_id: safe_score.online_score_id,
+            additional_mods: safe_score.additional_mods,
         }
     }
+}
+
+fn is_symlink_or_reparse_meta(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn merge_scores_db_step(
@@ -196,7 +221,15 @@ pub(super) fn merge_scores_db_step(
     chot_chan_plan: &ChotChan2Plan,
     options: &RestoreExecutionOptions,
 ) -> Result<(usize, usize, String), OsuDbError> {
-    let scores_db_path = stable_root.join("scores.db");
+    let scores_db_path = resolve_case_insensitive_child(stable_root, "scores.db")
+        .unwrap_or_else(|_| stable_root.join("scores.db"));
+    if let Ok(meta) = fs::symlink_metadata(&scores_db_path) {
+        if is_symlink_or_reparse_meta(&meta) {
+            return Err(OsuDbError::Fs(bb_fs::FsError::PathGuard(
+                bb_fs::PathGuardError::PathTraversalAttempt,
+            )));
+        }
+    }
     let mut target_scores_db = if scores_db_path.is_file() {
         read_stable_scores_db(&scores_db_path, false)?
     } else {
@@ -223,12 +256,22 @@ pub(super) fn merge_scores_db_step(
             entries.clear();
         }
 
+        let expected_ticks = if safe_score.date_ticks > 0 {
+            safe_score.date_ticks
+        } else {
+            iso_date_to_ticks(&safe_score.date)
+        };
+
         let is_duplicate = match options.score_merge_policy {
             ScoreMergePolicy::SmartMergeDeduplicate => entries.iter().any(|e| {
-                (!safe_score.replay_hash.is_empty() && e.replay_hash == safe_score.replay_hash)
-                    || (e.player_name == safe_score.player_name
+                if !safe_score.replay_hash.is_empty() && !e.replay_hash.is_empty() {
+                    e.replay_hash == safe_score.replay_hash
+                } else {
+                    e.player_name == safe_score.player_name
                         && i64::from(e.total_score) == safe_score.total_score
-                        && e.mods == safe_score.mods)
+                        && e.mods == safe_score.mods
+                        && e.date_ticks == expected_ticks
+                }
             }),
             ScoreMergePolicy::DeduplicateByHash => entries.iter().any(|e| {
                 !safe_score.replay_hash.is_empty() && e.replay_hash == safe_score.replay_hash

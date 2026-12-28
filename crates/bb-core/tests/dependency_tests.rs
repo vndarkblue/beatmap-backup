@@ -111,6 +111,9 @@ fn test_chot_chan_1_backup_pinning_workflow() {
             beatmap_creator: Some("Clean Mapper".to_string()),
             set_folder_name: Some("100 Clean Song".to_string()),
             pin_reason: DependencyPinReason::CleanOnline,
+            source_client: bb_core::models::backup::ClientSourceType::Stable,
+            lazer_uuid: None,
+            is_locally_modified: false,
         },
         // Another score on the SAME clean online map (testing deduplication)
         ReplayDependencyCandidate {
@@ -129,6 +132,9 @@ fn test_chot_chan_1_backup_pinning_workflow() {
             beatmap_creator: Some("Clean Mapper".to_string()),
             set_folder_name: Some("100 Clean Song".to_string()),
             pin_reason: DependencyPinReason::CleanOnline,
+            source_client: bb_core::models::backup::ClientSourceType::Stable,
+            lazer_uuid: None,
+            is_locally_modified: false,
         },
         // Trainer diff -> MUST package into .osz
         ReplayDependencyCandidate {
@@ -147,6 +153,9 @@ fn test_chot_chan_1_backup_pinning_workflow() {
             beatmap_creator: Some("Mapper2".to_string()),
             set_folder_name: Some("200 Fast Song".to_string()),
             pin_reason: DependencyPinReason::TrainerDiff,
+            source_client: bb_core::models::backup::ClientSourceType::Stable,
+            lazer_uuid: None,
+            is_locally_modified: false,
         },
         // Locally edited diff -> MUST package into .osz
         ReplayDependencyCandidate {
@@ -165,6 +174,9 @@ fn test_chot_chan_1_backup_pinning_workflow() {
             beatmap_creator: Some("Me".to_string()),
             set_folder_name: Some("Custom Song".to_string()),
             pin_reason: DependencyPinReason::LocallyEdited,
+            source_client: bb_core::models::backup::ClientSourceType::Stable,
+            lazer_uuid: None,
+            is_locally_modified: false,
         },
         // Outdated online map -> MUST package into .osz
         ReplayDependencyCandidate {
@@ -183,6 +195,9 @@ fn test_chot_chan_1_backup_pinning_workflow() {
             beatmap_creator: Some("Mapper4".to_string()),
             set_folder_name: Some("400 Outdated Song".to_string()),
             pin_reason: DependencyPinReason::OutdatedOnline,
+            source_client: bb_core::models::backup::ClientSourceType::Stable,
+            lazer_uuid: None,
+            is_locally_modified: false,
         },
         // Orphaned at backup time
         ReplayDependencyCandidate {
@@ -201,6 +216,9 @@ fn test_chot_chan_1_backup_pinning_workflow() {
             beatmap_creator: None,
             set_folder_name: None,
             pin_reason: DependencyPinReason::OrphanedLocal,
+            source_client: bb_core::models::backup::ClientSourceType::Stable,
+            lazer_uuid: None,
+            is_locally_modified: false,
         },
     ];
 
@@ -208,7 +226,7 @@ fn test_chot_chan_1_backup_pinning_workflow() {
 
     // 1. Verify local sets to package (.osz auto-export): 3 sets (-1, 200, 400)
     assert_eq!(plan.sets_to_package_locally.len(), 3);
-    let packaged_set_ids: Vec<i32> = plan
+    let packaged_set_ids: Vec<i64> = plan
         .sets_to_package_locally
         .iter()
         .map(|s| s.set_id)
@@ -259,6 +277,7 @@ fn test_chot_chan_2_restore_verification_and_quarantine() {
             beatmap_md5: "installed_md5".to_string(),
             beatmap_online_id: 101,
             beatmap_set_id: 10,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: "Hero".to_string(),
             total_score: 10_000_000,
@@ -266,11 +285,23 @@ fn test_chot_chan_2_restore_verification_and_quarantine() {
             accuracy: 0.995,
             rank: "S".to_string(),
             date: "2026-01-01T00:00:00Z".to_string(),
+            date_ticks: 0,
             mods: 0,
             mods_json: None,
             replay_hash: "hash1".to_string(),
             bundled_osr_file: Some("replays/s1.osr".to_string()),
             is_lazer_score: false,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
         // Score 2: Beatmap missing on target, but bundled in backup as local .osz
         BbakScoreItem {
@@ -278,6 +309,7 @@ fn test_chot_chan_2_restore_verification_and_quarantine() {
             beatmap_md5: "bundled_trainer_md5".to_string(),
             beatmap_online_id: 0,
             beatmap_set_id: -1,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: "Hero".to_string(),
             total_score: 5_000_000,
@@ -285,11 +317,23 @@ fn test_chot_chan_2_restore_verification_and_quarantine() {
             accuracy: 0.95,
             rank: "A".to_string(),
             date: "2026-01-02T00:00:00Z".to_string(),
+            date_ticks: 0,
             mods: 0,
             mods_json: None,
             replay_hash: "hash2".to_string(),
             bundled_osr_file: Some("replays/s2.osr".to_string()),
             is_lazer_score: false,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
         // Score 3: Beatmap missing on target, not bundled, but resolved online via osu.direct
         BbakScoreItem {
@@ -297,6 +341,7 @@ fn test_chot_chan_2_restore_verification_and_quarantine() {
             beatmap_md5: "resolved_online_md5".to_string(),
             beatmap_online_id: 301,
             beatmap_set_id: 30,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: "Hero".to_string(),
             total_score: 8_000_000,
@@ -304,11 +349,23 @@ fn test_chot_chan_2_restore_verification_and_quarantine() {
             accuracy: 0.98,
             rank: "S".to_string(),
             date: "2026-01-03T00:00:00Z".to_string(),
+            date_ticks: 0,
             mods: 0,
             mods_json: None,
             replay_hash: "hash3".to_string(),
             bundled_osr_file: Some("replays/s3.osr".to_string()),
             is_lazer_score: false,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
         // Score 4: Beatmap missing on target, not bundled, and osu.direct 404 (UNRESOLVABLE)
         BbakScoreItem {
@@ -316,6 +373,7 @@ fn test_chot_chan_2_restore_verification_and_quarantine() {
             beatmap_md5: "unresolvable_deleted_md5".to_string(),
             beatmap_online_id: 0,
             beatmap_set_id: 0,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: "Hero".to_string(),
             total_score: 1_234_567,
@@ -323,11 +381,23 @@ fn test_chot_chan_2_restore_verification_and_quarantine() {
             accuracy: 0.91,
             rank: "B".to_string(),
             date: "2026-01-04T00:00:00Z".to_string(),
+            date_ticks: 0,
             mods: 0,
             mods_json: None,
             replay_hash: "hash4".to_string(),
             bundled_osr_file: Some("replays/s4.osr".to_string()),
             is_lazer_score: false,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
     ];
 

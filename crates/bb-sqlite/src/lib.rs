@@ -25,8 +25,8 @@ pub use schema::{get_meta, init_database, set_meta, CURRENT_SCHEMA_VERSION};
 pub use scores_repo::{
     count_replay_dependencies_by_reason, count_scores, get_all_scores, get_score_by_replay_hash,
     get_scores_by_beatmap_md5, query_all_replay_dependencies, query_replay_dependencies_by_md5s,
-    query_replay_dependencies_by_reason, query_unresolvable_orphans, upsert_scores,
-    ReplayDependencyRow,
+    query_replay_dependencies_by_reason, query_replay_dependencies_for_backup,
+    query_unresolvable_orphans, replace_scores_by_source, upsert_scores, ReplayDependencyRow,
 };
 pub use skins_repo::{
     clear_skins_by_source, count_skins, delete_skin, get_all_skins, get_skin_by_id,

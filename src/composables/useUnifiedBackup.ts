@@ -47,7 +47,9 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
 
   const includeOrphanedAndExportedReplays = ref(false)
   const pinnedCustomCount = ref(0)
+  const pinnedEstimatedBytes = ref(0)
   const totalScoresCount = ref(0)
+  let scoresLoadSeq = 0
 
   const allDiscoveredSkins = ref<SkinRecord[]>([])
   const selectedSkinIds = ref<string[]>([])
@@ -200,6 +202,9 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
     if (!isLiteMode.value && includeSkins.value) {
       bytes += totalSkinsBytes.value
     }
+    if (includeScores.value && !isLiteMode.value && !deps.backupLocalBeatmaps.value) {
+      bytes += pinnedEstimatedBytes.value
+    }
     if (bytes === 0) {
       return '< 1 MB'
     }
@@ -268,21 +273,73 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
     }
   }
 
+  function resolveScoreSourceClient(): ClientSourceType {
+    if (deps.stableBackup.value && deps.lazerBackup.value) {
+      return 'hybrid'
+    }
+    if (deps.lazerBackup.value) {
+      return 'lazer'
+    }
+    return 'stable'
+  }
+
+  async function refreshScorePreview(
+    fallbackScoreCount = totalScoresCount.value,
+    seq = ++scoresLoadSeq
+  ): Promise<void> {
+    if (!deps.stableBackup.value && !deps.lazerBackup.value) {
+      pinnedCustomCount.value = 0
+      pinnedEstimatedBytes.value = 0
+      totalScoresCount.value = 0
+      return
+    }
+    try {
+      const preview = await window.electronAPI.multiBackup.previewScoreScope?.({
+        sourceClient: resolveScoreSourceClient(),
+        selectedSetIds: null,
+        includeOrphanedAndExportedReplays: includeOrphanedAndExportedReplays.value
+      })
+      if (seq !== scoresLoadSeq) return
+      if (preview) {
+        pinnedCustomCount.value = preview.pinnedSetCount
+        pinnedEstimatedBytes.value = preview.pinnedEstimatedBytes
+        totalScoresCount.value = preview.scoreCount ?? fallbackScoreCount
+      } else {
+        pinnedCustomCount.value = 0
+        pinnedEstimatedBytes.value = 0
+        totalScoresCount.value = fallbackScoreCount
+      }
+    } catch {
+      if (seq !== scoresLoadSeq) return
+      pinnedCustomCount.value = 0
+      pinnedEstimatedBytes.value = 0
+      totalScoresCount.value = fallbackScoreCount
+    }
+  }
+
   async function updateScoresAndReplays(): Promise<void> {
+    const seq = ++scoresLoadSeq
+    if (!deps.stableBackup.value && !deps.lazerBackup.value) {
+      pinnedCustomCount.value = 0
+      pinnedEstimatedBytes.value = 0
+      totalScoresCount.value = 0
+      return
+    }
+
+    const scanErrors: string[] = []
     try {
       const settings = await window.electronAPI.settings.get()
-      let count = 0
-      let pinned = 0
+      if (seq !== scoresLoadSeq) return
+      let scannedCount = 0
       if (deps.stableBackup.value && settings.osuStablePath) {
         try {
           const scores = await window.electronAPI.multiBackup.scanScores(
             'stable',
             settings.osuStablePath
           )
-          count += scores.length
-          pinned += scores.filter((s) => s.hasReplayFile).length
-        } catch {
-          // ignore scan error
+          scannedCount += scores.length
+        } catch (err: unknown) {
+          scanErrors.push(err instanceof Error ? err.message : String(err))
         }
       }
       if (deps.lazerBackup.value && settings.osuLazerPath) {
@@ -291,19 +348,32 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
             'lazer',
             settings.osuLazerPath
           )
-          count += scores.length
-          pinned += scores.filter((s) => s.hasReplayFile).length
-        } catch {
-          // ignore scan error
+          scannedCount += scores.length
+        } catch (err: unknown) {
+          scanErrors.push(err instanceof Error ? err.message : String(err))
         }
       }
-      pinnedCustomCount.value = pinned
-      totalScoresCount.value = count
-    } catch {
+      if (seq !== scoresLoadSeq) return
+      if (scanErrors.length > 0) {
+        unifiedErrorMessage.value = t('backup.scores.scanError', {
+          error: scanErrors.join(' · ')
+        })
+      }
+      await refreshScorePreview(scannedCount, seq)
+    } catch (err: unknown) {
+      if (seq !== scoresLoadSeq) return
+      unifiedErrorMessage.value = t('backup.scores.scanError', {
+        error: err instanceof Error ? err.message : String(err)
+      })
       pinnedCustomCount.value = 0
+      pinnedEstimatedBytes.value = 0
       totalScoresCount.value = 0
     }
   }
+
+  watch(includeOrphanedAndExportedReplays, () => {
+    void refreshScorePreview()
+  })
 
   watch(
     [deps.stableBackup, deps.lazerBackup],
@@ -465,6 +535,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
     isLiteMode,
     includeOrphanedAndExportedReplays,
     pinnedCustomCount,
+    pinnedEstimatedBytes,
     totalScoresCount,
     selectedSkinIds,
     mergeDuplicateSkins,

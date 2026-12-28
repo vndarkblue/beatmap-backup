@@ -4,6 +4,7 @@ use crate::osr_replay::parse_osr_file;
 use crate::restore::manifest::UnifiedManifest;
 use crate::stable_db::read_stable_db;
 use bb_core::dependency::OrphanedReplayEntry;
+use bb_core::models::backup::DependencyPinReason;
 use bb_core::models::restore::{InspectProgressPayload, OrphanedReplayDetail};
 use bb_fs::path_guards::resolve_safe_child_path;
 use std::collections::HashSet;
@@ -194,7 +195,12 @@ pub(super) fn build_post_step1_md5s(
             .bundled_osz_file
             .as_deref()
             .is_some_and(|rel| has_bundled_osz(structured_bundle, bundle_dir, rel));
-        if (local_osz || pin.beatmap_set_id > 0) && !pin.beatmap_md5.is_empty() {
+        if (local_osz
+            || (pin.reason == DependencyPinReason::CleanOnline
+                && pin.beatmap_set_id > 0
+                && manifest.sets.iter().any(|s| s.id == pin.beatmap_set_id)))
+            && !pin.beatmap_md5.is_empty()
+        {
             post_step1_md5s.insert(pin.beatmap_md5.to_ascii_lowercase());
         }
     }

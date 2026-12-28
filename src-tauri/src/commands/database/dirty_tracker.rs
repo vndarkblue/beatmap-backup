@@ -28,9 +28,11 @@ pub(crate) fn collect_client_source_files(
         if let Some(ref dir) = settings.osu_stable_dir {
             if !dir.trim().is_empty() {
                 let root = Path::new(dir);
-                files.push(root.join("osu!.db"));
-                files.push(root.join("collection.db"));
-                files.push(root.join("scores.db"));
+                for name in ["osu!.db", "collection.db", "scores.db"] {
+                    if let Ok(resolved) = bb_fs::resolve_case_insensitive_child(root, name) {
+                        files.push(resolved);
+                    }
+                }
             }
         }
     }

@@ -1,6 +1,9 @@
 //! Replay-driven dependency pinning (Chốt chặn 1) and missing map resolution/quarantine (Chốt chặn 2).
 
-use crate::models::backup::{BbakScoreItem, DependencyPinReason, PinnedDependencyItem};
+use crate::models::backup::{
+    normalize_manifest_set_id, BbakScoreItem, ClientSourceType, DependencyPinReason,
+    PinnedDependencyItem,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{HashMap, HashSet};
@@ -14,27 +17,46 @@ pub struct ReplayDependencyCandidate {
     pub beatmap_online_id: i32,
     pub beatmap_set_id: i32,
     pub player_name: String,
+    #[serde(default)]
     pub replay_file_path: Option<String>,
+    #[serde(default)]
     pub local_beatmap_id: Option<i32>,
-    pub local_set_id: Option<i32>,
+    #[serde(default)]
+    pub local_set_id: Option<i64>,
+    #[serde(default)]
     pub diff_name: Option<String>,
+    #[serde(default)]
     pub local_status: Option<String>,
+    #[serde(default)]
     pub beatmap_title: Option<String>,
+    #[serde(default)]
     pub beatmap_artist: Option<String>,
+    #[serde(default)]
     pub beatmap_creator: Option<String>,
+    #[serde(default)]
     pub set_folder_name: Option<String>,
     pub pin_reason: DependencyPinReason,
+    #[serde(default)]
+    pub source_client: ClientSourceType,
+    #[serde(default)]
+    pub lazer_uuid: Option<String>,
+    #[serde(default)]
+    pub is_locally_modified: bool,
 }
 
 /// Information on a local beatmapset that must be packaged into `.osz` at backup time.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSetToPackage {
-    pub set_id: i32,
+    pub set_id: i64,
     pub folder_name: Option<String>,
     pub artist: Option<String>,
     pub title: Option<String>,
     pub suggested_archive_name: String,
+    #[serde(default)]
+    pub source_client: ClientSourceType,
+    #[serde(default)]
+    pub lazer_uuid: Option<String>,
 }
 
 /// Backup-time dependency pinning plan produced by Chốt chặn 1.
@@ -255,7 +277,7 @@ pub fn classify_pin_reason(
 
 /// Constructs a standardized `.osz` filename for a beatmapset.
 #[must_use]
-pub fn format_osz_archive_name(set_id: i32, artist: Option<&str>, title: Option<&str>) -> String {
+pub fn format_osz_archive_name(set_id: i64, artist: Option<&str>, title: Option<&str>) -> String {
     let artist_str = artist.unwrap_or("Unknown Artist").trim();
     let title_str = title.unwrap_or("Unknown Title").trim();
     if artist_str.is_empty() && title_str.is_empty() {
@@ -265,12 +287,21 @@ pub fn format_osz_archive_name(set_id: i32, artist: Option<&str>, title: Option<
     }
 }
 
+const fn source_client_sort_rank(source: ClientSourceType) -> u8 {
+    match source {
+        ClientSourceType::Stable => 0,
+        ClientSourceType::Lazer => 1,
+        ClientSourceType::Hybrid => 2,
+    }
+}
+
 /// Executes Chốt chặn 1 planning logic:
 /// Evaluates replay candidates and partitions them into local sets to package,
 /// online set IDs to include in .bbak, and orphaned candidates.
 #[must_use]
 pub fn plan_chot_chan_1(candidates: &[ReplayDependencyCandidate]) -> ChotChan1Plan {
-    let mut sets_to_package_map: HashMap<i32, LocalSetToPackage> = HashMap::new();
+    let mut sets_to_package_map: HashMap<(ClientSourceType, i64), LocalSetToPackage> =
+        HashMap::new();
     let mut online_set_ids_set: HashSet<i32> = HashSet::new();
     let mut pinned_dependencies: Vec<PinnedDependencyItem> = Vec::new();
     let mut orphaned_candidates: Vec<ReplayDependencyCandidate> = Vec::new();
@@ -280,17 +311,20 @@ pub fn plan_chot_chan_1(candidates: &[ReplayDependencyCandidate]) -> ChotChan1Pl
         let md5_lower = candidate.beatmap_md5.to_ascii_lowercase();
         let is_first_for_md5 = seen_md5s.insert(md5_lower);
 
-        let effective_set_id = candidate.local_set_id.unwrap_or(candidate.beatmap_set_id);
+        let effective_set_id = candidate
+            .local_set_id
+            .unwrap_or_else(|| i64::from(candidate.beatmap_set_id));
+        let manifest_set_id = normalize_manifest_set_id(effective_set_id);
 
         match candidate.pin_reason {
             DependencyPinReason::CleanOnline => {
-                if effective_set_id > 0 {
-                    online_set_ids_set.insert(effective_set_id);
+                if manifest_set_id > 0 {
+                    online_set_ids_set.insert(manifest_set_id);
                 }
                 if is_first_for_md5 {
                     pinned_dependencies.push(PinnedDependencyItem {
                         beatmap_md5: candidate.beatmap_md5.clone(),
-                        beatmap_set_id: effective_set_id,
+                        beatmap_set_id: manifest_set_id,
                         beatmap_title: candidate.beatmap_title.clone(),
                         diff_name: candidate.diff_name.clone(),
                         reason: DependencyPinReason::CleanOnline,
@@ -310,19 +344,21 @@ pub fn plan_chot_chan_1(candidates: &[ReplayDependencyCandidate]) -> ChotChan1Pl
                 let bundled_path = format!("beatmaps/{archive_name}");
 
                 sets_to_package_map
-                    .entry(effective_set_id)
+                    .entry((candidate.source_client, effective_set_id))
                     .or_insert_with(|| LocalSetToPackage {
                         set_id: effective_set_id,
                         folder_name: candidate.set_folder_name.clone(),
                         artist: candidate.beatmap_artist.clone(),
                         title: candidate.beatmap_title.clone(),
                         suggested_archive_name: archive_name,
+                        source_client: candidate.source_client,
+                        lazer_uuid: candidate.lazer_uuid.clone(),
                     });
 
                 if is_first_for_md5 {
                     pinned_dependencies.push(PinnedDependencyItem {
                         beatmap_md5: candidate.beatmap_md5.clone(),
-                        beatmap_set_id: effective_set_id,
+                        beatmap_set_id: manifest_set_id,
                         beatmap_title: candidate.beatmap_title.clone(),
                         diff_name: candidate.diff_name.clone(),
                         reason: candidate.pin_reason,
@@ -336,7 +372,7 @@ pub fn plan_chot_chan_1(candidates: &[ReplayDependencyCandidate]) -> ChotChan1Pl
                 if is_first_for_md5 {
                     pinned_dependencies.push(PinnedDependencyItem {
                         beatmap_md5: candidate.beatmap_md5.clone(),
-                        beatmap_set_id: effective_set_id,
+                        beatmap_set_id: manifest_set_id,
                         beatmap_title: candidate.beatmap_title.clone(),
                         diff_name: candidate.diff_name.clone(),
                         reason: DependencyPinReason::OrphanedLocal,
@@ -353,7 +389,7 @@ pub fn plan_chot_chan_1(candidates: &[ReplayDependencyCandidate]) -> ChotChan1Pl
 
     let mut sets_to_package_locally: Vec<LocalSetToPackage> =
         sets_to_package_map.into_values().collect();
-    sets_to_package_locally.sort_by_key(|s| s.set_id);
+    sets_to_package_locally.sort_by_key(|s| (source_client_sort_rank(s.source_client), s.set_id));
 
     ChotChan1Plan {
         sets_to_package_locally,

@@ -1,6 +1,22 @@
 use crate::error::FsError;
+use crate::path_guards::resolve_case_insensitive_child;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+fn is_symlink_or_reparse_meta(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
 
 /// Scans an osu!stable installation directory for `.osr` replay files.
 ///
@@ -14,32 +30,18 @@ pub fn scan_stable_replays(stable_root: &Path) -> Result<Vec<PathBuf>, FsError> 
     let mut replays = Vec::new();
 
     let mut candidate_dirs = Vec::new();
-
-    let replays_dir = stable_root.join("Replays");
-    if replays_dir.is_dir() {
-        candidate_dirs.push(replays_dir);
-    } else {
-        let lower = stable_root.join("replays");
-        if lower.is_dir() {
-            candidate_dirs.push(lower);
-        }
-    }
-
-    let data_r = stable_root.join("Data").join("r");
-    if data_r.is_dir() {
-        candidate_dirs.push(data_r);
-    } else {
-        let lower = stable_root.join("data").join("r");
-        if lower.is_dir() {
-            candidate_dirs.push(lower);
+    for rel in ["Replays", "Data/r"] {
+        if let Ok(dir) = resolve_case_insensitive_child(stable_root, rel) {
+            if let Ok(meta) = fs::symlink_metadata(&dir) {
+                if !is_symlink_or_reparse_meta(&meta) && meta.is_dir() {
+                    candidate_dirs.push(dir);
+                }
+            }
         }
     }
 
     for dir in candidate_dirs {
-        if !dir.is_dir() {
-            continue;
-        }
-
+        let dir_canon = dunce::canonicalize(&dir).ok();
         let entries = match fs::read_dir(&dir) {
             Ok(e) => e,
             Err(err) => {
@@ -50,11 +52,20 @@ pub fn scan_stable_replays(stable_root: &Path) -> Result<Vec<PathBuf>, FsError> 
 
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_file() {
-                if let Some(ext) = path.extension() {
-                    if ext.to_string_lossy().eq_ignore_ascii_case("osr") {
-                        replays.push(path);
-                    }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_symlink_or_reparse_meta(&meta) || !meta.is_file() {
+                continue;
+            }
+            if let Some(ref dc) = dir_canon {
+                if !dunce::canonicalize(&path).is_ok_and(|p| p.starts_with(dc)) {
+                    continue;
+                }
+            }
+            if let Some(ext) = path.extension() {
+                if ext.to_string_lossy().eq_ignore_ascii_case("osr") {
+                    replays.push(path);
                 }
             }
         }

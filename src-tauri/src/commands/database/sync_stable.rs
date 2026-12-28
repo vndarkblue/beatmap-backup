@@ -1,6 +1,9 @@
 use super::dirty_tracker::record_client_sync_fingerprint;
 use super::stats::count_dir_entries_matching;
 use crate::commands::multi_backup::export_pipeline::ProcessGuardFn;
+use crate::commands::multi_backup::scan_scores::{
+    enrich_scores_from_beatmaps_table, scan_stable_scores_from_disk,
+};
 use crate::error::IntoIpcError;
 use crate::state::AppState;
 use bb_core::error::{ErrorCode, IpcError};
@@ -9,12 +12,13 @@ use bb_core::models::beatmap::{
     BeatmapRecord, BeatmapSetRecord, BeatmapSource, GameMode, SyncSummary,
 };
 use bb_core::models::settings::AppSettings;
-use bb_core::status::status_from_stable_byte;
+use bb_core::status::{is_locally_modified_stable_byte, status_from_stable_byte};
 use bb_fs::process::ensure_osu_client_not_running;
 use bb_osu_db::collection_db::read_stable_collections;
-use bb_osu_db::scores_db::read_stable_scores_db;
 use bb_osu_db::stable_db::read_stable_db;
-use bb_sqlite::{replace_source_collections, set_meta, upsert_beatmapsets};
+use bb_sqlite::{
+    replace_scores_by_source, replace_source_collections, set_meta, upsert_beatmapsets,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tauri::State;
@@ -29,7 +33,8 @@ pub fn sync_stable_into_connection(
 ) -> Result<SyncSummary, IpcError> {
     ensure_osu_client_not_running(ClientSourceType::Stable, Some(dir_path), None)
         .map_err(|e| e.into_ipc_error())?;
-    let db_file = dir_path.join("osu!.db");
+    let db_file = bb_fs::resolve_case_insensitive_child(dir_path, "osu!.db")
+        .map_err(|e| e.into_ipc_error())?;
     if !db_file.exists() {
         return Err(IpcError::new(
             ErrorCode::FileNotFound,
@@ -151,6 +156,7 @@ pub fn ingest_stable_db_with_guard(
             last_played: b.last_played,
             highest_grade: None,
             data_source: BeatmapSource::OsuDb,
+            is_locally_modified: is_locally_modified_stable_byte(b.submission_status),
         });
     }
 
@@ -160,9 +166,9 @@ pub fn ingest_stable_db_with_guard(
 
     let upsert_res = upsert_beatmapsets(conn, &sets, &maps).map_err(|e| e.into_ipc_error())?;
 
-    let coll_file = dir_path.join("collection.db");
-    let collection_data = if coll_file.exists() {
-        match read_stable_collections(&coll_file, false) {
+    let coll_file = bb_fs::resolve_case_insensitive_child(dir_path, "collection.db").ok();
+    let collection_data = if let Some(coll_path) = coll_file.filter(|p| p.exists()) {
+        match read_stable_collections(&coll_path, false) {
             Ok(db) => Some(
                 db.collections
                     .into_iter()
@@ -189,16 +195,39 @@ pub fn ingest_stable_db_with_guard(
     bb_sqlite::replace_skins_by_source(conn, ClientSourceType::Stable, &skin_records)
         .map_err(|e| e.into_ipc_error())?;
     let skins_count = skin_records.len();
-    let replays_count =
-        count_dir_entries_matching(dir_path.join("Data").join("r"), true, Some("osr"));
-    let scores_count = read_stable_scores_db(dir_path.join("scores.db"), false)
-        .map_or(0, |db| db.total_scores_count());
+    let data_r_dir = bb_fs::resolve_case_insensitive_child(dir_path, "Data/r").ok();
+    let replays_count = data_r_dir
+        .as_deref()
+        .map_or(0, |d| count_dir_entries_matching(d, true, Some("osr")));
+
+    let scores_db_file = bb_fs::resolve_case_insensitive_child(dir_path, "scores.db").ok();
+    let scores_count = if let Some(scores_path) = scores_db_file.filter(|p| p.is_file()) {
+        match scan_stable_scores_from_disk(&scores_path, false) {
+            Ok(mut score_records) => {
+                enrich_scores_from_beatmaps_table(conn, &mut score_records)?;
+                let count = score_records.len();
+                replace_scores_by_source(conn, ClientSourceType::Stable, &score_records)
+                    .map_err(|e| e.into_ipc_error())?;
+                Some(count)
+            }
+            Err(err) => {
+                tracing::warn!("Could not read Stable scores.db: {err}");
+                None
+            }
+        }
+    } else {
+        replace_scores_by_source(conn, ClientSourceType::Stable, &[])
+            .map_err(|e| e.into_ipc_error())?;
+        Some(0)
+    };
 
     let now_str = chrono::Utc::now().to_rfc3339();
     let _ = set_meta(conn, "stable_beatmap_count", &maps_count.to_string());
     let _ = set_meta(conn, "stable_beatmapset_count", &sets_count.to_string());
     let _ = set_meta(conn, "stable_skin_count", &skins_count.to_string());
-    let _ = set_meta(conn, "stable_score_count", &scores_count.to_string());
+    if let Some(sc) = scores_count {
+        let _ = set_meta(conn, "stable_score_count", &sc.to_string());
+    }
     let _ = set_meta(conn, "stable_replay_count", &replays_count.to_string());
     let _ = set_meta(conn, "stable_last_sync_time", &now_str);
     let _ = set_meta(conn, "last_sync_time", &now_str);

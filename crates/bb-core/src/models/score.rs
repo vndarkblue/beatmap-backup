@@ -10,6 +10,8 @@ pub struct ScoreRecord {
     pub beatmap_md5: String, // 32-char lowercase hex hash
     pub beatmap_online_id: i32,
     pub beatmap_set_id: i32,
+    #[serde(default)]
+    pub beatmap_set_uuid: Option<String>,
     pub ruleset_id: u8,
     pub player_name: String,
     pub total_score: i64,
@@ -25,6 +27,28 @@ pub struct ScoreRecord {
     pub replay_file_path: Option<String>,
     pub is_lazer_score: bool,
     pub source: ClientSourceType,
+    #[serde(default)]
+    pub c300: i16,
+    #[serde(default)]
+    pub c100: i16,
+    #[serde(default)]
+    pub c50: i16,
+    #[serde(default)]
+    pub geki: i16,
+    #[serde(default)]
+    pub katu: i16,
+    #[serde(default)]
+    pub miss: i16,
+    #[serde(default)]
+    pub perfect: bool,
+    #[serde(default)]
+    pub online_score_id: i64,
+    #[serde(default)]
+    pub additional_mods: Option<f64>,
+    #[serde(default)]
+    pub score_version: Option<i32>,
+    #[serde(default)]
+    pub hp_graph: Option<String>,
 }
 
 /// Lightweight replay file header parsed in <1ms without full LZMA decoding.

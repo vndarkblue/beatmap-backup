@@ -333,6 +333,7 @@ fn make_bm_record(md5: &str, id: i64, set_id: i64, data_source: BeatmapSource) -
         last_played: 0,
         highest_grade: None,
         data_source,
+        is_locally_modified: false,
     }
 }
 

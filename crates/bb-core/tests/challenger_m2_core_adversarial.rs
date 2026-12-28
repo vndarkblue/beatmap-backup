@@ -102,6 +102,9 @@ fn test_chot_chan_1_custom_diff_pinning_and_partitioning() {
         beatmap_creator: Some("Mapper".to_string()),
         set_folder_name: Some("2001 Song One".to_string()),
         pin_reason: DependencyPinReason::TrainerDiff,
+        source_client: bb_core::models::backup::ClientSourceType::Stable,
+        lazer_uuid: None,
+        is_locally_modified: false,
     };
 
     // 2. Clean online candidate
@@ -121,6 +124,9 @@ fn test_chot_chan_1_custom_diff_pinning_and_partitioning() {
         beatmap_creator: Some("Mapper".to_string()),
         set_folder_name: Some("2002 Song Two".to_string()),
         pin_reason: DependencyPinReason::CleanOnline,
+        source_client: bb_core::models::backup::ClientSourceType::Stable,
+        lazer_uuid: None,
+        is_locally_modified: false,
     };
 
     // 3. Orphaned local candidate (missing map file)
@@ -140,6 +146,9 @@ fn test_chot_chan_1_custom_diff_pinning_and_partitioning() {
         beatmap_creator: None,
         set_folder_name: None,
         pin_reason: DependencyPinReason::OrphanedLocal,
+        source_client: bb_core::models::backup::ClientSourceType::Stable,
+        lazer_uuid: None,
+        is_locally_modified: false,
     };
 
     // Verify classification logic
@@ -234,6 +243,7 @@ fn test_chot_chan_2_case_insensitive_md5_matching() {
         beatmap_md5: uppercase_md5.to_string(),
         beatmap_online_id: 100,
         beatmap_set_id: 200,
+        beatmap_set_uuid: None,
         ruleset_id: 0,
         player_name: "Tester".to_string(),
         total_score: 500_000,
@@ -241,11 +251,23 @@ fn test_chot_chan_2_case_insensitive_md5_matching() {
         accuracy: 0.98,
         rank: "S".to_string(),
         date: "2026-01-01T00:00:00Z".to_string(),
+        date_ticks: 0,
         mods: 0,
         mods_json: None,
         replay_hash: "hash".to_string(),
         bundled_osr_file: Some("replays/s.osr".to_string()),
         is_lazer_score: false,
+        c300: 0,
+        c100: 0,
+        c50: 0,
+        geki: 0,
+        katu: 0,
+        miss: 0,
+        perfect: false,
+        online_score_id: 0,
+        additional_mods: None,
+        score_version: None,
+        hp_graph: None,
     };
 
     let mut installed_md5s = HashSet::new();
@@ -277,6 +299,7 @@ fn test_chot_chan_2_unresolvable_missing_maps_quarantine() {
         beatmap_md5: missing_md5.to_string(),
         beatmap_online_id: 0,
         beatmap_set_id: 0,
+        beatmap_set_uuid: None,
         ruleset_id: 0,
         player_name: "OrphanPlayer".to_string(),
         total_score: 300_000,
@@ -284,11 +307,23 @@ fn test_chot_chan_2_unresolvable_missing_maps_quarantine() {
         accuracy: 0.92,
         rank: "B".to_string(),
         date: "2026-01-01T00:00:00Z".to_string(),
+        date_ticks: 0,
         mods: 8, // Hidden
         mods_json: None,
         replay_hash: "missing_hash".to_string(),
         bundled_osr_file: Some("replays/orphan.osr".to_string()),
         is_lazer_score: false,
+        c300: 0,
+        c100: 0,
+        c50: 0,
+        geki: 0,
+        katu: 0,
+        miss: 0,
+        perfect: false,
+        online_score_id: 0,
+        additional_mods: None,
+        score_version: None,
+        hp_graph: None,
     };
 
     let installed_md5s = HashSet::new();

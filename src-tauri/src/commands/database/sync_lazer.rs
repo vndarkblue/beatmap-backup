@@ -1,5 +1,8 @@
 use super::dirty_tracker::record_client_sync_fingerprint;
 use crate::commands::multi_backup::export_pipeline::ProcessGuardFn;
+use crate::commands::multi_backup::scan_scores::{
+    enrich_scores_from_beatmaps_table, lazer_scores_to_records,
+};
 use crate::error::IntoIpcError;
 use crate::state::AppState;
 use bb_core::error::{ErrorCode, IpcError};
@@ -8,10 +11,12 @@ use bb_core::models::beatmap::{
     BeatmapRecord, BeatmapSetRecord, BeatmapSource, GameMode, SyncSummary,
 };
 use bb_core::models::settings::AppSettings;
-use bb_core::status::status_from_lazer_int;
+use bb_core::status::{is_locally_modified_lazer_int, status_from_lazer_int};
 use bb_fs::process::ensure_osu_client_not_running;
 use bb_osu_db::lazer_realm::{resolve_lazer_storage_dir, LazerDatabaseReader, SidecarRealmReader};
-use bb_sqlite::{replace_source_collections, set_meta, upsert_beatmapsets};
+use bb_sqlite::{
+    replace_scores_by_source, replace_source_collections, set_meta, upsert_beatmapsets,
+};
 use std::path::{Path, PathBuf};
 use tauri::State;
 
@@ -24,7 +29,8 @@ pub fn sync_lazer_into_connection(
     dir_path: &Path,
 ) -> Result<SyncSummary, IpcError> {
     let resolved_dir = resolve_lazer_storage_dir(dir_path);
-    let realm_file = resolved_dir.join("client.realm");
+    let realm_file = bb_fs::resolve_case_insensitive_child(&resolved_dir, "client.realm")
+        .map_err(|e| e.into_ipc_error())?;
     if !realm_file.exists() {
         return Err(IpcError::new(
             ErrorCode::FileNotFound,
@@ -152,6 +158,7 @@ pub fn sync_lazer_with_reader_and_guard(
                 last_played: 0,
                 highest_grade: None,
                 data_source: BeatmapSource::LazerDb,
+                is_locally_modified: is_locally_modified_lazer_int(b.status),
             });
         }
     }
@@ -161,15 +168,15 @@ pub fn sync_lazer_with_reader_and_guard(
     let skin_records = bb_osu_db::build_lazer_skin_records(&resolved_dir, lazer_data.skins)
         .map_err(|e| e.into_ipc_error())?;
     let skins_count = skin_records.len();
-    let scores_count = lazer_data.scores.len();
-    let replays_count = lazer_data
-        .scores
-        .iter()
-        .filter(|s| !s.files.is_empty())
-        .count();
+    let mut score_records = lazer_scores_to_records(lazer_data.scores);
+    let scores_count = score_records.len();
+    let replays_count = score_records.iter().filter(|s| s.has_replay_file).count();
     let colls_count = lazer_data.collections.len();
 
     let upsert_res = upsert_beatmapsets(conn, &sets, &maps).map_err(|e| e.into_ipc_error())?;
+    enrich_scores_from_beatmaps_table(conn, &mut score_records)?;
+    replace_scores_by_source(conn, ClientSourceType::Lazer, &score_records)
+        .map_err(|e| e.into_ipc_error())?;
     bb_sqlite::replace_skins_by_source(conn, ClientSourceType::Lazer, &skin_records)
         .map_err(|e| e.into_ipc_error())?;
 

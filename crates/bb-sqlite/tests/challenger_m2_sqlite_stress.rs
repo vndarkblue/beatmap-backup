@@ -210,7 +210,7 @@ fn test_stress_migration_v3_to_v4_preserves_large_dataset() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version_recheck, "7");
+    assert_eq!(version_recheck, "8");
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn test_stress_stepwise_migration_from_v0_v1_v2() {
                 |r| r.get(0)
             )
             .unwrap(),
-        "7"
+        "8"
     );
 
     // 2. Database at v1
@@ -250,7 +250,7 @@ fn test_stress_stepwise_migration_from_v0_v1_v2() {
                 |r| r.get(0)
             )
             .unwrap(),
-        "7"
+        "8"
     );
 
     // 3. Database at v2
@@ -275,7 +275,7 @@ fn test_stress_stepwise_migration_from_v0_v1_v2() {
                 |r| r.get(0)
             )
             .unwrap(),
-        "7"
+        "8"
     );
 }
 
@@ -289,6 +289,7 @@ fn test_stress_duplicate_score_upserts_and_batch_internal_duplicates() {
         beatmap_md5: "test_md5".to_string(),
         beatmap_online_id: 1234,
         beatmap_set_id: 567,
+        beatmap_set_uuid: None,
         ruleset_id: 0,
         player_name: "Gamer".to_string(),
         total_score: score,
@@ -304,6 +305,17 @@ fn test_stress_duplicate_score_upserts_and_batch_internal_duplicates() {
         replay_file_path: Some(format!("Data/r/{rep_hash}.osr")),
         is_lazer_score: false,
         source: ClientSourceType::Stable,
+        c300: 0,
+        c100: 0,
+        c50: 0,
+        geki: 0,
+        katu: 0,
+        miss: 0,
+        perfect: false,
+        online_score_id: 0,
+        additional_mods: None,
+        score_version: None,
+        hp_graph: None,
     };
 
     // Scenario 1: Batch containing duplicate IDs within the SAME batch
@@ -352,6 +364,7 @@ fn test_stress_duplicate_score_upserts_and_batch_internal_duplicates() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn test_stress_score_boundary_values_and_special_characters() {
     let mut conn = Connection::open_in_memory().unwrap();
     init_database(&conn).unwrap();
@@ -363,6 +376,7 @@ fn test_stress_score_boundary_values_and_special_characters() {
             beatmap_md5: "md5_huge".to_string(),
             beatmap_online_id: 1,
             beatmap_set_id: 1,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: "Whale".to_string(),
             total_score: i64::MAX,
@@ -378,6 +392,17 @@ fn test_stress_score_boundary_values_and_special_characters() {
             replay_file_path: Some("Data/r/huge.osr".to_string()),
             is_lazer_score: true,
             source: ClientSourceType::Lazer,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
         // Negative score and 0 accuracy
         ScoreRecord {
@@ -385,6 +410,7 @@ fn test_stress_score_boundary_values_and_special_characters() {
             beatmap_md5: "md5_zero".to_string(),
             beatmap_online_id: 0,
             beatmap_set_id: 0,
+            beatmap_set_uuid: None,
             ruleset_id: 255, // boundary u8 ruleset
             player_name: "Failed Run".to_string(),
             total_score: 0,
@@ -400,6 +426,17 @@ fn test_stress_score_boundary_values_and_special_characters() {
             replay_file_path: None,
             is_lazer_score: false,
             source: ClientSourceType::Stable,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
         // SQL injection attempt and Unicode player name
         ScoreRecord {
@@ -407,6 +444,7 @@ fn test_stress_score_boundary_values_and_special_characters() {
             beatmap_md5: "md5_inject".to_string(),
             beatmap_online_id: -1,
             beatmap_set_id: -1,
+            beatmap_set_uuid: None,
             ruleset_id: 3, // mania
             player_name: "Robert'); DROP TABLE scores;-- Nguyễn 👑".to_string(),
             total_score: 750_000,
@@ -422,6 +460,17 @@ fn test_stress_score_boundary_values_and_special_characters() {
             replay_file_path: Some("C:\\osu!\\Data\\r\\special.osr".to_string()),
             is_lazer_score: false,
             source: ClientSourceType::Stable,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         },
     ];
 
@@ -464,6 +513,7 @@ fn test_stress_multiple_scores_same_beatmap_ordering() {
             beatmap_md5: "common_md5".to_string(),
             beatmap_online_id: 100,
             beatmap_set_id: 10,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: format!("Player {i}"),
             total_score: i64::from(i) * 100_000, // score goes from 100k to 5M
@@ -479,6 +529,17 @@ fn test_stress_multiple_scores_same_beatmap_ordering() {
             replay_file_path: Some(format!("Data/r/rep_{i}.osr")),
             is_lazer_score: false,
             source: ClientSourceType::Stable,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         });
     }
 
@@ -630,6 +691,7 @@ fn test_stress_complex_dependency_join_pin_reason_matrix() {
             beatmap_md5: md5.to_string(),
             beatmap_online_id: 100,
             beatmap_set_id: score_set_id,
+            beatmap_set_uuid: None,
             ruleset_id: 0,
             player_name: "Tester".to_string(),
             total_score: 1_000_000,
@@ -645,6 +707,17 @@ fn test_stress_complex_dependency_join_pin_reason_matrix() {
             replay_file_path: Some(format!("Data/r/rep_{id}.osr")),
             is_lazer_score: false,
             source: ClientSourceType::Stable,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
         });
     };
 

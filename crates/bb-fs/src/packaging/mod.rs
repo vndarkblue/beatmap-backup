@@ -246,7 +246,10 @@ pub fn package_folder_to_archive(source_dir: &Path, archive_dest: &Path) -> Resu
 
     let parent_dir = archive_dest.parent().unwrap_or_else(|| Path::new("."));
     if !parent_dir.exists() {
-        fs::create_dir_all(parent_dir)?;
+        fs::create_dir_all(parent_dir).map_err(|source| FsError::DestinationIo {
+            path: parent_dir.to_path_buf(),
+            source,
+        })?;
     }
 
     let file_stem = archive_dest
@@ -269,7 +272,10 @@ pub fn package_folder_to_archive(source_dir: &Path, archive_dest: &Path) -> Resu
         files.sort_by(|a, b| a.1.cmp(&b.1));
 
         {
-            let temp_file = File::create(&temp_path)?;
+            let temp_file = File::create(&temp_path).map_err(|source| FsError::DestinationIo {
+                path: temp_path.clone(),
+                source,
+            })?;
             let buf_writer = BufWriter::new(temp_file);
             let mut zip = ZipWriter::new(buf_writer);
             let options =
@@ -277,18 +283,42 @@ pub fn package_folder_to_archive(source_dir: &Path, archive_dest: &Path) -> Resu
 
             let mut read_buf = Vec::new();
             for (abs_path, rel_name) in files {
-                zip.start_file(&rel_name, options)?;
-                let mut f = File::open(&abs_path)?;
+                let mut f = File::open(&abs_path).map_err(|e| FsError::UnreadableSourceAsset {
+                    path: abs_path.clone(),
+                    reason: e.to_string(),
+                })?;
                 read_buf.clear();
-                f.read_to_end(&mut read_buf)?;
-                zip.write_all(&read_buf)?;
+                f.read_to_end(&mut read_buf)
+                    .map_err(|e| FsError::UnreadableSourceAsset {
+                        path: abs_path.clone(),
+                        reason: e.to_string(),
+                    })?;
+                zip.start_file(&rel_name, options)
+                    .map_err(|e| FsError::DestinationIo {
+                        path: temp_path.clone(),
+                        source: std::io::Error::other(e.to_string()),
+                    })?;
+                zip.write_all(&read_buf)
+                    .map_err(|source| FsError::DestinationIo {
+                        path: temp_path.clone(),
+                        source,
+                    })?;
             }
 
-            let mut writer = zip.finish()?;
-            writer.flush()?;
+            let mut writer = zip.finish().map_err(|e| FsError::DestinationIo {
+                path: temp_path.clone(),
+                source: std::io::Error::other(e.to_string()),
+            })?;
+            writer.flush().map_err(|source| FsError::DestinationIo {
+                path: temp_path.clone(),
+                source,
+            })?;
         } // Handles flushed and closed
 
-        atomic_rename_file(&temp_path, archive_dest)
+        atomic_rename_file(&temp_path, archive_dest).map_err(|e| FsError::DestinationIo {
+            path: archive_dest.to_path_buf(),
+            source: std::io::Error::other(e.to_string()),
+        })
     })();
 
     if package_res.is_err() {

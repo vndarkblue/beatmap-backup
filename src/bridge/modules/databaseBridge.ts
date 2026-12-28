@@ -14,7 +14,7 @@ export function createDatabaseBridge(): ElectronApi['database'] {
       const stats = await unwrap(commands.getLibraryStats())
       const settings = await unwrap(commands.getSettings())
       return {
-        schemaVersion: 7,
+        schemaVersion: 8,
         totals: {
           beatmapsets: stats.totalBeatmapsets,
           beatmaps: stats.totalBeatmaps,

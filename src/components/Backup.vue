@@ -121,7 +121,6 @@
             v-model:model-value-include-orphaned-and-exported-replays="includeOrphanedAndExportedReplays"
             :is-stable-path-valid="isStablePathValid"
             :is-lazer-path-valid="isLazerPathValid"
-            :pinned-custom-count="pinnedCustomCount"
             :current-locale="currentLocale"
           />
 

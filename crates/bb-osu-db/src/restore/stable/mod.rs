@@ -19,6 +19,34 @@ use skins::restore_skins_step;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+fn is_symlink_or_reparse_meta(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn resolve_stable_subdir(stable_root: &Path, rel: &str) -> Result<PathBuf, OsuDbError> {
+    let resolved = bb_fs::resolve_case_insensitive_child(stable_root, rel)
+        .map_err(bb_fs::FsError::PathGuard)?;
+    if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
+        if is_symlink_or_reparse_meta(&meta) {
+            return Err(OsuDbError::Fs(bb_fs::FsError::PathGuard(
+                bb_fs::PathGuardError::PathTraversalAttempt,
+            )));
+        }
+    }
+    Ok(resolved)
+}
+
 fn collect_target_installed_md5s(
     stable_root: &Path,
     songs_dir: &Path,
@@ -29,8 +57,11 @@ fn collect_target_installed_md5s(
     newly_extracted_folders: &[PathBuf],
 ) -> HashSet<String> {
     let mut target_installed_md5s = HashSet::new();
-    let osu_db_path = stable_root.join("osu!.db");
-    if osu_db_path.is_file() {
+    let osu_db_path = bb_fs::resolve_case_insensitive_child(stable_root, "osu!.db")
+        .unwrap_or_else(|_| stable_root.join("osu!.db"));
+    if osu_db_path.is_file()
+        && std::fs::symlink_metadata(&osu_db_path).is_ok_and(|m| !is_symlink_or_reparse_meta(&m))
+    {
         if let Ok(db) = read_stable_db(&osu_db_path, false) {
             for bm in db.beatmaps {
                 target_installed_md5s.insert(bm.md5.to_ascii_lowercase());
@@ -171,10 +202,9 @@ where
         }
         Err(err) => return Err(err),
     };
-    let songs_dir = stable_root.join("Songs");
-    let skins_dir = bb_fs::resolve_case_insensitive_child(stable_root, "Skins")
-        .unwrap_or_else(|_| stable_root.join("Skins"));
-    let data_r_dir = stable_root.join("Data").join("r");
+    let songs_dir = resolve_stable_subdir(stable_root, "Songs")?;
+    let skins_dir = resolve_stable_subdir(stable_root, "Skins")?;
+    let data_r_dir = resolve_stable_subdir(stable_root, "Data/r")?;
     let orphaned_dir = stable_root.join("Orphaned_Replays");
     let structured_bundle = is_structured_bundle(bundle_path);
 

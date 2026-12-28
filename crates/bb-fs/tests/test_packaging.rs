@@ -33,7 +33,7 @@ fn test_package_and_extract_skin_osk_roundtrip() {
     .unwrap();
 
     let osk_path = temp.path().join("CoolSkin.osk");
-    package_skin_osk(&src_dir, &osk_path).expect("Packaging .osk failed");
+    let _ = package_skin_osk(&src_dir, &osk_path).expect("Packaging .osk failed");
     assert!(osk_path.exists());
 
     let extract_dir = temp.path().join("ExtractedSkin");
@@ -150,23 +150,26 @@ fn test_scan_stable_skins_comprehensive() {
     assert_eq!(skins.len(), 3);
 
     let skin_map: std::collections::HashMap<_, _> =
-        skins.into_iter().map(|s| (s.id.clone(), s)).collect();
+        skins.into_iter().map(|s| (s.name.clone(), s)).collect();
 
-    let s1 = &skin_map["UniversalSkin"];
+    let s1 = &skin_map["Universal Skin"];
     assert_eq!(s1.name, "Universal Skin");
     assert_eq!(s1.creator, "Author1");
     assert_eq!(s1.classification, SkinClassification::Universal);
     assert_eq!(s1.file_count, 2);
+    assert!(s1.id.ends_with(":UniversalSkin"));
 
-    let s2 = &skin_map["PartialSkin"];
+    let s2 = &skin_map["Partial Skin"];
     assert_eq!(s2.name, "Partial Skin");
     assert_eq!(s2.creator, "Author2");
     assert_eq!(s2.classification, SkinClassification::PartialStable);
+    assert!(s2.id.ends_with(":PartialSkin"));
 
     let s3 = &skin_map["LazerSkin"];
     assert_eq!(s3.name, "LazerSkin");
     assert_eq!(s3.creator, "Unknown");
     assert_eq!(s3.classification, SkinClassification::LazerOnly);
+    assert!(s3.id.ends_with(":LazerSkin"));
 }
 
 #[test]
@@ -239,15 +242,18 @@ fn test_scan_stable_skins_with_custom_cfg_skin_dirs() {
         dunce::canonicalize(&custom_skins_dir).unwrap()
     );
 
-    // Verify scan_stable_skins finds both skins, and deduplicates the duplicated skin name
+    // Verify scan_stable_skins finds all 3 distinct skin directories (no silent drop by name under Spec 004 A6)
     let skins = scan_stable_skins(&stable_root).expect("scan_stable_skins failed");
-    assert_eq!(skins.len(), 2);
+    assert_eq!(skins.len(), 3);
 
-    let skin_map: std::collections::HashMap<_, _> =
-        skins.into_iter().map(|s| (s.name.clone(), s)).collect();
-
-    assert!(skin_map.contains_key("Default Skin"));
-    assert_eq!(skin_map["Default Skin"].creator, "DefaultMaker"); // Prioritized from Skins/
-    assert!(skin_map.contains_key("Custom Skin"));
-    assert_eq!(skin_map["Custom Skin"].creator, "CustomMaker");
+    let default_creators: Vec<&str> = skins
+        .iter()
+        .filter(|s| s.name == "Default Skin")
+        .map(|s| s.creator.as_str())
+        .collect();
+    assert!(default_creators.contains(&"DefaultMaker"));
+    assert!(default_creators.contains(&"DuplicateMaker"));
+    assert!(skins
+        .iter()
+        .any(|s| s.name == "Custom Skin" && s.creator == "CustomMaker"));
 }

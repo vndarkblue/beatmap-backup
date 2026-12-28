@@ -25,8 +25,8 @@ fn test_t1_11_01_fresh_db_schema_version_is_4() {
         )
         .unwrap();
 
-    assert_eq!(version, "6");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
+    assert_eq!(version, "7");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn test_t1_11_02_migration_from_v3_to_v4_preserves_data() {
     // Now run migration via init_database
     init_database(&conn).unwrap();
 
-    // Verify version is now 5
+    // Verify version is now 7
     let version: String = conn
         .query_row(
             "SELECT value FROM meta WHERE key = 'schema_version'",
@@ -112,7 +112,7 @@ fn test_t1_11_02_migration_from_v3_to_v4_preserves_data() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, "6");
+    assert_eq!(version, "7");
 
     // Verify existing data preserved
     let title: String = conn
@@ -182,7 +182,7 @@ fn test_t1_11_05_migration_idempotency() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, "6");
+    assert_eq!(version, "7");
 }
 
 #[test]
@@ -460,6 +460,8 @@ fn test_skins_repository_v4_integration() {
         folder_or_hash_path: "Skins/Test Skin".to_string(),
         is_protected: false,
         delete_pending: false,
+        normalized_name: String::new(),
+        content_fingerprint: None,
     };
 
     let affected = upsert_skins(&mut conn, &[skin]).unwrap();

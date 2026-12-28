@@ -69,10 +69,12 @@ fn allocate_unique_staging_path(
     };
 
     let mut chosen = safe_name.clone();
-    if used_lower.contains(&chosen.to_lowercase()) {
+    if used_lower.contains(&chosen.to_lowercase()) || staging_dir.join(&chosen).exists() {
         for suffix in 2u32.. {
             let candidate = format!("{stem} ({suffix}){ext}");
-            if !used_lower.contains(&candidate.to_lowercase()) {
+            if !used_lower.contains(&candidate.to_lowercase())
+                && !staging_dir.join(&candidate).exists()
+            {
                 chosen = candidate;
                 break;
             }

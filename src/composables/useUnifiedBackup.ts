@@ -8,6 +8,12 @@ import type {
 } from '@/bindings/tauri'
 import type { ExportEstimateResult } from '@/preload/electronApiTypes'
 import type { CollectionItem } from './useBackupWorkflow'
+import {
+  buildDisplaySkins,
+  resolveEffectivePreviewSkins,
+  resolveSelectedRequestSkinIds,
+  type MergedSkinViewItem
+} from './backup/skinMerge'
 
 export function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B'
@@ -70,39 +76,28 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
     lazer: deps.lazerBackup.value
   }))
 
-  const displaySkins = computed<SkinRecord[]>(() => {
-    if (!mergeDuplicateSkins.value || !canMergeDuplicates.value) {
-      return allDiscoveredSkins.value
-    }
-    const map = new Map<string, SkinRecord>()
-    for (const s of allDiscoveredSkins.value) {
-      const key = s.name.trim().toLowerCase()
-      const existing = map.get(key)
-      if (!existing || (s.source === 'stable' && existing.source !== 'stable')) {
-        map.set(key, s)
-      }
-    }
-    return Array.from(map.values())
-  })
+  const displaySkins = computed<MergedSkinViewItem[]>(() =>
+    buildDisplaySkins(allDiscoveredSkins.value, {
+      mergeEnabled: mergeDuplicateSkins.value,
+      canMerge: canMergeDuplicates.value
+    })
+  )
 
   const totalSkinsCount = computed(() => displaySkins.value.length)
 
-  const effectiveSelectedSkins = computed(() => {
-    if (selectedSkinIds.value.length === 0) return []
-    if (!mergeDuplicateSkins.value || !canMergeDuplicates.value) {
-      const idSet = new Set(selectedSkinIds.value)
-      return allDiscoveredSkins.value.filter((s) => idSet.has(s.id))
-    }
-    const selectedNameSet = new Set<string>()
-    for (const s of allDiscoveredSkins.value) {
-      if (selectedSkinIds.value.includes(s.id)) {
-        selectedNameSet.add(s.name.trim().toLowerCase())
-      }
-    }
-    return displaySkins.value.filter((s) => selectedNameSet.has(s.name.trim().toLowerCase()))
-  })
+  const effectiveSelectedSkins = computed(() =>
+    resolveEffectivePreviewSkins(allDiscoveredSkins.value, selectedSkinIds.value, {
+      mergeEnabled: mergeDuplicateSkins.value,
+      canMerge: canMergeDuplicates.value
+    })
+  )
 
-  const effectiveSkinIds = computed(() => effectiveSelectedSkins.value.map((s) => s.id))
+  const effectiveSkinIds = computed(() =>
+    resolveSelectedRequestSkinIds(allDiscoveredSkins.value, selectedSkinIds.value, {
+      mergeEnabled: mergeDuplicateSkins.value,
+      canMerge: canMergeDuplicates.value
+    })
+  )
   const effectiveSkinCount = computed(() => effectiveSelectedSkins.value.length)
   const totalSkinsBytes = computed(() =>
     effectiveSelectedSkins.value.reduce((acc, s) => acc + s.totalBytes, 0)
@@ -221,6 +216,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
     }
 
     isLoadingSkins.value = true
+    const scanErrors: string[] = []
     try {
       const settings = await window.electronAPI.settings.get()
       let list: SkinRecord[] = []
@@ -231,8 +227,8 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
             settings.osuStablePath
           )
           list = list.concat(stableSkins)
-        } catch {
-          // ignore
+        } catch (err: unknown) {
+          scanErrors.push(err instanceof Error ? err.message : String(err))
         }
       }
       if (deps.lazerBackup.value && settings.osuLazerPath) {
@@ -242,19 +238,27 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
             settings.osuLazerPath
           )
           list = list.concat(lazerSkins)
-        } catch {
-          // ignore
+        } catch (err: unknown) {
+          scanErrors.push(err instanceof Error ? err.message : String(err))
         }
       }
       if (seq !== skinsLoadSeq) return
+      if (scanErrors.length > 0) {
+        unifiedErrorMessage.value = t('backup.skins.scanError', {
+          error: scanErrors.join(' · ')
+        })
+      }
       allDiscoveredSkins.value = list
       const activeIds = new Set(list.map((s) => s.id))
       selectedSkinIds.value = selectedSkinIds.value.filter((id) => activeIds.has(id))
       if (selectedSkinIds.value.length === 0) {
         selectedSkinIds.value = list.map((s) => s.id)
       }
-    } catch {
+    } catch (err: unknown) {
       if (seq !== skinsLoadSeq) return
+      unifiedErrorMessage.value = t('backup.skins.scanError', {
+        error: err instanceof Error ? err.message : String(err)
+      })
       allDiscoveredSkins.value = []
       selectedSkinIds.value = []
     } finally {
@@ -395,6 +399,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
             ? effectiveSkinIds.value
             : null
           : null,
+        mergeDuplicateSkins: canMergeDuplicates.value ? mergeDuplicateSkins.value : false,
         includeCollections: includeCollections.value,
         mergeCollectionNames: canMergeDuplicates.value ? deps.mergeCollectionNames.value : false,
         selectedCollectionKeys: includeCollections.value ? [...deps.selectedCollectionKeys.value] : null

@@ -298,6 +298,9 @@
       "cancelExport": "Cancel Backup",
       "exportCancelled": "Skin backup cancelled",
       "mergeDuplicates": "Merge duplicate skins",
+      "conflictBadge": "Same name, different content",
+      "conflictTooltip": "Another skin shares this name with different assets or settings. Both skins are kept separate to prevent data loss.",
+      "scanError": "Failed to scan skins: {error}",
       "openFolder": "Open Folder",
       "exportSuccess": "Successfully backed up {count} skins to {path}"
     },

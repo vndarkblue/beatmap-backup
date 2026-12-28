@@ -11,4 +11,7 @@ pub use inspect::{
 pub use manifest::{
     build_lazer_staged_collections, collect_bundle_beatmap_osz, load_manifest, UnifiedManifest,
 };
-pub use stable::restore_stable_installation;
+pub use stable::{
+    classify_osk_archive_for_stable, restore_stable_installation,
+    restore_stable_installation_with_guard,
+};

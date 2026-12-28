@@ -1,4 +1,5 @@
 use super::dirty_tracker::record_client_sync_fingerprint;
+use crate::commands::multi_backup::export_pipeline::ProcessGuardFn;
 use crate::error::IntoIpcError;
 use crate::state::AppState;
 use bb_core::error::{ErrorCode, IpcError};
@@ -45,6 +46,22 @@ pub fn sync_lazer_with_reader(
     dir_path: &Path,
     reader: &dyn LazerDatabaseReader,
 ) -> Result<SyncSummary, IpcError> {
+    sync_lazer_with_reader_and_guard(conn, dir_path, reader, &|_, _, _| Ok(()))
+}
+
+/// Same as [`sync_lazer_with_reader`] with an injectable process guard (`TC-15`).
+///
+/// # Errors
+/// Returns `IpcError` on process-guard violation, reader failure, or SQLite persistence error.
+#[allow(clippy::too_many_lines)]
+pub fn sync_lazer_with_reader_and_guard(
+    conn: &mut rusqlite::Connection,
+    dir_path: &Path,
+    reader: &dyn LazerDatabaseReader,
+    process_guard_fn: &ProcessGuardFn,
+) -> Result<SyncSummary, IpcError> {
+    process_guard_fn(ClientSourceType::Lazer, None, Some(dir_path))
+        .map_err(|e| e.into_ipc_error())?;
     let lazer_data = reader.read_all().map_err(|e| e.into_ipc_error())?;
     let resolved_dir = resolve_lazer_storage_dir(dir_path);
 
@@ -141,7 +158,9 @@ pub fn sync_lazer_with_reader(
 
     let sets_count = sets.len();
     let maps_count = maps.len();
-    let skins_count = lazer_data.skins.len();
+    let skin_records = bb_osu_db::build_lazer_skin_records(&resolved_dir, lazer_data.skins)
+        .map_err(|e| e.into_ipc_error())?;
+    let skins_count = skin_records.len();
     let scores_count = lazer_data.scores.len();
     let replays_count = lazer_data
         .scores
@@ -151,6 +170,8 @@ pub fn sync_lazer_with_reader(
     let colls_count = lazer_data.collections.len();
 
     let upsert_res = upsert_beatmapsets(conn, &sets, &maps).map_err(|e| e.into_ipc_error())?;
+    bb_sqlite::replace_skins_by_source(conn, ClientSourceType::Lazer, &skin_records)
+        .map_err(|e| e.into_ipc_error())?;
 
     let collections: Vec<_> = lazer_data
         .collections

@@ -231,6 +231,153 @@ pub fn resolve_lazer_storage_dir(lazer_dir: &Path) -> PathBuf {
     bb_fs::resolve_lazer_storage_dir(lazer_dir)
 }
 
+/// Resolves a Lazer content-addressed blob path under `<resolved_lazer_root>/files/{h[0..1]}/{h[0..2]}/{h}` (`FR-02`).
+#[must_use]
+pub fn resolve_lazer_blob_path(resolved_lazer_root: &Path, file_hash: &str) -> Option<PathBuf> {
+    let hash = file_hash.trim().to_ascii_lowercase();
+    if hash.len() < 3 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(
+        resolved_lazer_root
+            .join("files")
+            .join(&hash[0..1])
+            .join(&hash[0..2])
+            .join(&hash),
+    )
+}
+
+/// Classifies a Realm `InstantiationInfo` string into `SkinInfoParseOutcome` (`FR-01`).
+#[must_use]
+pub fn classify_instantiation_info_str(raw: &str) -> bb_fs::SkinInfoParseOutcome {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return bb_fs::SkinInfoParseOutcome::LegacyCompatible;
+    }
+    let type_name = trimmed.split(',').next().unwrap_or(trimmed).trim();
+    if type_name.eq_ignore_ascii_case("osu.Game.Skinning.LegacySkin")
+        || type_name.eq_ignore_ascii_case("LegacySkin")
+    {
+        bb_fs::SkinInfoParseOutcome::LegacyCompatible
+    } else {
+        bb_fs::SkinInfoParseOutcome::ModernLazerOnly
+    }
+}
+
+/// Reads user skins via an injected `LazerDatabaseReader`, respecting `storage.ini` (`FR-03`).
+///
+/// # Errors
+/// Returns `OsuDbError` on missing `client.realm` or sidecar failure.
+pub fn scan_lazer_skins_with_reader(
+    lazer_dir: &Path,
+    reader: &dyn LazerDatabaseReader,
+) -> Result<Vec<bb_core::models::skin::SkinRecord>, OsuDbError> {
+    let resolved = resolve_lazer_storage_dir(lazer_dir);
+    let raw_skins = reader.read_skins()?;
+    build_lazer_skin_records(&resolved, raw_skins)
+}
+
+/// Builds `SkinRecord` entries from filtered `LazerSkin` records, reading `skin.ini` & `skininfo.json` blobs (`FR-02`).
+///
+/// # Errors
+/// Returns `OsuDbError` on fatal storage errors.
+pub fn build_lazer_skin_records(
+    resolved_lazer_root: &Path,
+    skins: Vec<LazerSkin>,
+) -> Result<Vec<bb_core::models::skin::SkinRecord>, OsuDbError> {
+    let user_skins = filter_user_skins(skins);
+    let mut records = Vec::with_capacity(user_skins.len());
+
+    for s in user_skins {
+        let mut valid_entries: Vec<String> = Vec::new();
+        let mut non_config_assets: Vec<(String, String)> = Vec::new();
+        let mut total_bytes: u64 = 0;
+        let mut all_blobs_exist = true;
+        let mut skin_ini_text: Option<String> = None;
+        let mut skininfo_outcome: Option<bb_fs::SkinInfoParseOutcome> = None;
+
+        for f in &s.files {
+            let Ok(rel_path) = crate::lazer_export::sanitize_zip_entry_name(&f.filename) else {
+                all_blobs_exist = false;
+                continue;
+            };
+            if rel_path.is_empty() || bb_fs::is_os_junk_entry(&rel_path) {
+                continue;
+            }
+
+            valid_entries.push(rel_path.clone());
+
+            let blob_path = resolve_lazer_blob_path(resolved_lazer_root, &f.file_hash);
+            let Some(ref bp) = blob_path else {
+                all_blobs_exist = false;
+                continue;
+            };
+
+            let Ok(meta) = std::fs::metadata(bp) else {
+                all_blobs_exist = false;
+                continue;
+            };
+            if !meta.is_file() {
+                all_blobs_exist = false;
+                continue;
+            }
+            total_bytes = total_bytes.saturating_add(meta.len());
+
+            if bb_fs::is_root_skin_ini(&rel_path) {
+                match std::fs::read(bp) {
+                    Ok(bytes) => skin_ini_text = Some(bb_fs::decode_skin_ini_bytes(&bytes)),
+                    Err(_) => all_blobs_exist = false,
+                }
+            } else if bb_fs::is_root_skininfo_json(&rel_path) {
+                if let Ok(bytes) = std::fs::read(bp) {
+                    skininfo_outcome = Some(bb_fs::parse_skininfo_json_bytes(&bytes));
+                }
+            } else if !bb_fs::is_root_lazer_layout_json(&rel_path) {
+                non_config_assets.push((rel_path, f.file_hash.trim().to_ascii_lowercase()));
+            }
+        }
+
+        if valid_entries.is_empty() {
+            continue;
+        }
+
+        let effective_instantiation = if s.instantiation_info.trim().is_empty() {
+            skininfo_outcome.unwrap_or(bb_fs::SkinInfoParseOutcome::NotPresent)
+        } else {
+            classify_instantiation_info_str(&s.instantiation_info)
+        };
+
+        let entry_refs: Vec<&str> = valid_entries.iter().map(String::as_str).collect();
+        let classification = bb_fs::classify_skin_entries(&entry_refs, effective_instantiation);
+
+        let content_fingerprint = if all_blobs_exist && !non_config_assets.is_empty() {
+            bb_fs::compute_skin_content_fingerprint(&non_config_assets, skin_ini_text.as_deref())
+        } else {
+            None
+        };
+
+        let normalized_name = bb_fs::normalize_skin_name(&s.name);
+        let id = bb_fs::build_lazer_skin_id(&s.id);
+
+        records.push(bb_core::models::skin::SkinRecord {
+            id,
+            name: s.name,
+            creator: s.creator,
+            source: bb_core::models::backup::ClientSourceType::Lazer,
+            classification,
+            file_count: valid_entries.len(),
+            total_bytes,
+            folder_or_hash_path: s.hash,
+            is_protected: s.protected,
+            delete_pending: s.delete_pending,
+            normalized_name,
+            content_fingerprint,
+        });
+    }
+
+    Ok(records)
+}
+
 /// Sidecar-based implementation of `LazerDatabaseReader` invoking `lazer-realm-reader`.
 #[derive(Debug, Clone)]
 pub struct SidecarRealmReader {

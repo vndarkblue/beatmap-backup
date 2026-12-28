@@ -3,7 +3,7 @@ use crate::normalize::register_normalize_function;
 use rusqlite::Connection;
 
 /// Current database schema version.
-pub const CURRENT_SCHEMA_VERSION: i32 = 6;
+pub const CURRENT_SCHEMA_VERSION: i32 = 7;
 
 /// Initializes SQLite database settings, registers scalar functions, and runs schema migrations.
 ///
@@ -335,14 +335,72 @@ fn run_migrations(conn: &Connection, current_version: i32) -> Result<(), SqliteE
             return Err(error);
         }
         conn.execute_batch("RELEASE migration_v6")?;
-        return Ok(());
     }
 
-    // Update version in meta table
-    conn.execute(
-        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
-        [CURRENT_SCHEMA_VERSION.to_string()],
-    )?;
+    if current_version < 7 {
+        conn.execute_batch("SAVEPOINT migration_v7")?;
+        let migration = (|| -> Result<(), SqliteError> {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS skins (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL DEFAULT '',
+                    creator TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'stable',
+                    classification TEXT NOT NULL DEFAULT 'universal',
+                    file_count INTEGER NOT NULL DEFAULT 0,
+                    total_bytes INTEGER NOT NULL DEFAULT 0,
+                    folder_or_hash_path TEXT NOT NULL DEFAULT '',
+                    is_protected INTEGER NOT NULL DEFAULT 0,
+                    delete_pending INTEGER NOT NULL DEFAULT 0,
+                    normalized_name TEXT DEFAULT NULL,
+                    content_fingerprint TEXT DEFAULT NULL
+                );",
+            )?;
+            let has_norm: bool = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('skins') WHERE name = 'normalized_name'",
+                    [],
+                    |r| r.get::<_, i64>(0).map(|c| c > 0),
+                )
+                .unwrap_or(false);
+            if !has_norm {
+                conn.execute_batch(
+                    "ALTER TABLE skins ADD COLUMN normalized_name TEXT DEFAULT NULL;",
+                )?;
+            }
+
+            let has_fp: bool = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('skins') WHERE name = 'content_fingerprint'",
+                    [],
+                    |r| r.get::<_, i64>(0).map(|c| c > 0),
+                )
+                .unwrap_or(false);
+            if !has_fp {
+                conn.execute_batch(
+                    "ALTER TABLE skins ADD COLUMN content_fingerprint TEXT DEFAULT NULL;",
+                )?;
+            }
+
+            conn.execute_batch(
+                "DELETE FROM skins;
+                 DELETE FROM meta WHERE key IN (
+                     'stable_synced_mtime_ms',
+                     'stable_synced_size_bytes',
+                     'lazer_synced_mtime_ms',
+                     'lazer_synced_size_bytes'
+                 );",
+            )?;
+            set_meta(conn, "schema_version", "7")?;
+            Ok(())
+        })();
+        if let Err(error) = migration {
+            conn.execute_batch("ROLLBACK TO migration_v7; RELEASE migration_v7")?;
+            return Err(error);
+        }
+        conn.execute_batch("RELEASE migration_v7")?;
+        return Ok(());
+    }
 
     Ok(())
 }

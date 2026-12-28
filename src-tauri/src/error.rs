@@ -44,6 +44,12 @@ impl IntoIpcError for bb_osu_db::OsuDbError {
                 IpcError::new(ErrorCode::InvalidMetadata, reason)
             }
             bb_osu_db::OsuDbError::Io(e) => IpcError::new(ErrorCode::IoError, e.to_string()),
+            bb_osu_db::OsuDbError::DestinationIo { path, source } => {
+                IpcError::new(ErrorCode::IoError, format!("{}: {source}", path.display()))
+            }
+            bb_osu_db::OsuDbError::MissingSourceAsset { context } => {
+                IpcError::new(ErrorCode::FileNotFound, context)
+            }
             bb_osu_db::OsuDbError::Fs(fs_err) => fs_err.into(),
             other => IpcError::new(ErrorCode::BinaryParseError, other.to_string()),
         }

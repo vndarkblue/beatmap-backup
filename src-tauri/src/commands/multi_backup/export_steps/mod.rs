@@ -8,6 +8,7 @@ pub(super) use collections::export_collections_step;
 pub(super) use scores_replays::export_scores_and_replays_step;
 pub(super) use skins::export_skins_step;
 
+use super::export_pipeline::ProcessGuardFn;
 use crate::events::MultiBackupProgressPayload;
 use bb_core::error::{ErrorCode, IpcError};
 use bb_core::models::backup::{
@@ -32,6 +33,7 @@ pub(super) struct MultiBackupContext<'a> {
     pub cancel_flag: &'a AtomicBool,
     pub on_progress: &'a mut dyn FnMut(MultiBackupProgressPayload),
     pub lazer_reader_override: Option<&'a dyn LazerDatabaseReader>,
+    pub process_guard_fn: &'a ProcessGuardFn,
     pub warnings: Vec<BackupSkippedItem>,
     pub total_archive_bytes: u64,
     pub manifest_sets: Vec<BbakSetItemV3>,

@@ -272,7 +272,7 @@ fn test_package_skin_osk_roundtrip() {
     fs::write(skin_dir.join("sub").join("hitcircle.png"), b"hitcircle").unwrap();
 
     let osk_path = temp.path().join("TestSkin.osk");
-    package_skin_osk(&skin_dir, &osk_path).expect("package_skin_osk failed");
+    let _ = package_skin_osk(&skin_dir, &osk_path).expect("package_skin_osk failed");
     assert!(osk_path.exists());
 
     let extract_dir = temp.path().join("ExtractedSkin");
@@ -320,10 +320,10 @@ fn test_skin_classifier_comprehensive_matrix() {
     );
     assert_eq!(
         classify_skin_files(&["elements/skin.ini", "layout/skin.json"]),
-        SkinClassification::PartialStable
+        SkinClassification::Universal
     );
 
-    // LazerOnly: skin.json present, skin.ini absent
+    // LazerOnly: root skin.json present, root skin.ini absent
     assert_eq!(
         classify_skin_files(&["skin.json"]),
         SkinClassification::LazerOnly
@@ -334,7 +334,7 @@ fn test_skin_classifier_comprehensive_matrix() {
     );
     assert_eq!(
         classify_skin_files(&["sub/skin.json"]),
-        SkinClassification::LazerOnly
+        SkinClassification::Universal
     );
 
     // Neither present -> fallback to Universal
@@ -453,16 +453,20 @@ fn test_scan_stable_skins_robustness() {
         "Only actual directories in Skins/ should be scanned"
     );
 
-    let map: HashMap<_, _> = scanned.into_iter().map(|s| (s.id.clone(), s)).collect();
-    let s1 = &map["SkinWithBOM"];
+    let map: HashMap<_, _> = scanned.into_iter().map(|s| (s.name.clone(), s)).collect();
+    let s1 = &map["BOM Skin"];
     assert_eq!(s1.name, "BOM Skin");
     assert_eq!(s1.creator, "AuthorBOM");
     assert_eq!(s1.classification, SkinClassification::Universal);
+    assert!(s1.id.starts_with("stable:"));
+    assert!(s1.id.ends_with(":SkinWithBOM"));
 
     let s2 = &map["NoConfigSkin"];
     assert_eq!(s2.name, "NoConfigSkin");
     assert_eq!(s2.creator, "Unknown");
     assert_eq!(s2.classification, SkinClassification::Universal);
+    assert!(s2.id.starts_with("stable:"));
+    assert!(s2.id.ends_with(":NoConfigSkin"));
 }
 
 // =========================================================================

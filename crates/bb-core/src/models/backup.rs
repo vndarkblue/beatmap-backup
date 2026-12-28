@@ -72,6 +72,8 @@ pub struct BbakSkinItem {
     pub bundled_osk_file: String, // e.g. "skins/MySkin.osk"
     pub file_count: usize,
     pub total_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ClientSourceType>,
 }
 
 /// Score entry inside .bbak v3.
@@ -295,6 +297,8 @@ pub struct UnifiedBackupRequest {
     pub include_orphaned_and_exported_replays: bool,
     pub selected_set_ids: Option<Vec<i64>>,
     pub selected_skin_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub merge_duplicate_skins: bool,
     pub include_collections: bool,
     #[serde(default)]
     pub filter_beatmaps_by_collections: bool,

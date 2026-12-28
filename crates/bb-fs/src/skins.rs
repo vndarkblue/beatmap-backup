@@ -2,57 +2,377 @@ use crate::error::FsError;
 use crate::path_guards::resolve_safe_child_path;
 use bb_core::models::backup::ClientSourceType;
 use bb_core::models::skin::{SkinClassification, SkinRecord};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
 
-/// Checks whether a filename corresponds to an osu!lazer layout or configuration JSON.
-///
-/// Lazer stores skin modifications and layouts across several JSON files:
-/// - `skininfo.json`: Skin metadata and configuration created by the Lazer Skin Editor
-/// - `SongSelect.json`, `MainHUDComponents.json`, `Playfield.json`: Component layout definitions
-/// - `skin.json`: Legacy or standard skin layout definitions
-fn is_lazer_layout_json(file_name: &str) -> bool {
-    if !Path::new(file_name)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-    {
-        return false;
-    }
-    // Defense against adversarial/dummy filenames
-    if file_name.eq_ignore_ascii_case("notskin.json") {
-        return false;
-    }
-    true
+/// Outcome of inspecting `skininfo.json` or Realm `instantiation_info` (`FR-01`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkinInfoParseOutcome {
+    NotPresent,
+    LegacyCompatible,
+    ModernLazerOnly,
+    Malformed,
 }
 
-/// Classifies skin compatibility based on the presence of configuration files.
+fn is_path_symlink_or_reparse(path: &Path, is_symlink_hint: bool) -> std::io::Result<bool> {
+    if is_symlink_hint {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        let meta = fs::symlink_metadata(path)?;
+        Ok((meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(fs::symlink_metadata(path)?.file_type().is_symlink())
+    }
+}
+
+/// Checks without following symlinks whether `entry` is a symlink or Windows NTFS reparse point (`FR-04`).
 ///
-/// - `skin.ini` present, Lazer layout `.json` absent -> `Universal`
-/// - `skin.ini` present, Lazer layout `.json` present -> `PartialStable`
-/// - Lazer layout `.json` present, `skin.ini` absent -> `LazerOnly`
-/// - Neither present -> `Universal` fallback
+/// # Errors
+/// Returns `std::io::Error` if metadata cannot be queried.
+pub fn is_symlink_or_reparse_point(entry: &std::fs::DirEntry) -> std::io::Result<bool> {
+    let ft = entry.file_type()?;
+    is_path_symlink_or_reparse(&entry.path(), ft.is_symlink())
+}
+
+/// Shared `skin.ini` byte decoder for Stable & Lazer (UTF-8 BOM strip + lossy fallback) (`FR-02`).
 #[must_use]
-pub fn classify_skin_files(filenames: &[&str]) -> SkinClassification {
+pub fn decode_skin_ini_bytes(bytes: &[u8]) -> String {
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(stripped).into_owned()
+}
+
+/// Parses root `skininfo.json` bytes according to the `FR-01` decision table.
+#[must_use]
+pub fn parse_skininfo_json_bytes(bytes: &[u8]) -> SkinInfoParseOutcome {
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(stripped) else {
+        tracing::warn!("Malformed skininfo.json: invalid JSON syntax");
+        return SkinInfoParseOutcome::Malformed;
+    };
+    let Some(obj) = val.as_object() else {
+        tracing::warn!("Malformed skininfo.json: root is not a JSON object");
+        return SkinInfoParseOutcome::Malformed;
+    };
+
+    let inst_val = obj
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("InstantiationInfo"))
+        .map(|(_, v)| v);
+
+    match inst_val {
+        None | Some(serde_json::Value::Null) => SkinInfoParseOutcome::LegacyCompatible,
+        Some(serde_json::Value::String(s)) => classify_instantiation_str_inner(s),
+        Some(_) => {
+            tracing::warn!("Malformed skininfo.json: InstantiationInfo is not a string");
+            SkinInfoParseOutcome::Malformed
+        }
+    }
+}
+
+fn classify_instantiation_str_inner(raw: &str) -> SkinInfoParseOutcome {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return SkinInfoParseOutcome::LegacyCompatible;
+    }
+    let type_name = trimmed.split(',').next().unwrap_or(trimmed).trim();
+    if type_name.eq_ignore_ascii_case("osu.Game.Skinning.LegacySkin")
+        || type_name.eq_ignore_ascii_case("LegacySkin")
+    {
+        SkinInfoParseOutcome::LegacyCompatible
+    } else {
+        SkinInfoParseOutcome::ModernLazerOnly
+    }
+}
+
+fn normalize_rel_posix(rel_path: &str) -> String {
+    rel_path
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .to_string()
+}
+
+/// Returns `true` if `rel_path` is an OS junk file (`Thumbs.db`, `.DS_Store`, `Desktop.ini`, `__MACOSX`) (`FR-05`).
+#[must_use]
+pub fn is_os_junk_entry(rel_path: &str) -> bool {
+    let norm = normalize_rel_posix(rel_path);
+    if norm.is_empty() {
+        return true;
+    }
+    for segment in norm.split('/') {
+        if segment.eq_ignore_ascii_case("__macosx") {
+            return true;
+        }
+    }
+    let base = norm.rsplit('/').next().unwrap_or(&norm);
+    base.eq_ignore_ascii_case("thumbs.db")
+        || base.eq_ignore_ascii_case("ehthumbs.db")
+        || base.eq_ignore_ascii_case("desktop.ini")
+        || base.eq_ignore_ascii_case(".ds_store")
+}
+
+/// Returns `true` if `rel_path` is one of the 4 root-level Lazer layout JSONs (`FR-01`).
+#[must_use]
+pub fn is_root_lazer_layout_json(rel_path: &str) -> bool {
+    let norm = normalize_rel_posix(rel_path);
+    if norm.contains('/') {
+        return false;
+    }
+    norm.eq_ignore_ascii_case("mainhudcomponents.json")
+        || norm.eq_ignore_ascii_case("songselect.json")
+        || norm.eq_ignore_ascii_case("playfield.json")
+        || norm.eq_ignore_ascii_case("skin.json")
+}
+
+/// Returns `true` if `rel_path` is root-level `skin.ini` (case-insensitive) (`FR-01`).
+#[must_use]
+pub fn is_root_skin_ini(rel_path: &str) -> bool {
+    let norm = normalize_rel_posix(rel_path);
+    !norm.contains('/') && norm.eq_ignore_ascii_case("skin.ini")
+}
+
+/// Returns `true` if `rel_path` is root-level `skininfo.json` (case-insensitive) (`FR-01`).
+#[must_use]
+pub fn is_root_skininfo_json(rel_path: &str) -> bool {
+    let norm = normalize_rel_posix(rel_path);
+    !norm.contains('/') && norm.eq_ignore_ascii_case("skininfo.json")
+}
+
+/// Classifies skin compatibility using root entries and `SkinInfoParseOutcome` (`FR-01`).
+#[must_use]
+pub fn classify_skin_entries(
+    rel_paths: &[&str],
+    instantiation: SkinInfoParseOutcome,
+) -> SkinClassification {
     let mut has_ini = false;
-    let mut has_json = false;
+    let mut has_layout_json = false;
+    let mut has_skininfo_json = false;
 
-    for &name in filenames {
-        let lower = name.to_ascii_lowercase();
-        let file_name = lower.split(['/', '\\']).next_back().unwrap_or(&lower);
-
-        if file_name == "skin.ini" {
+    for &raw in rel_paths {
+        if is_root_skin_ini(raw) {
             has_ini = true;
-        } else if is_lazer_layout_json(file_name) {
-            has_json = true;
+        } else if is_root_lazer_layout_json(raw) {
+            has_layout_json = true;
+        } else if is_root_skininfo_json(raw) {
+            has_skininfo_json = true;
         }
     }
 
-    match (has_ini, has_json) {
-        (true, true) => SkinClassification::PartialStable,
-        (false, true) => SkinClassification::LazerOnly,
-        (_, false) => SkinClassification::Universal,
+    match instantiation {
+        SkinInfoParseOutcome::ModernLazerOnly => SkinClassification::LazerOnly,
+        SkinInfoParseOutcome::Malformed => {
+            if has_ini {
+                SkinClassification::PartialStable
+            } else {
+                SkinClassification::LazerOnly
+            }
+        }
+        SkinInfoParseOutcome::NotPresent | SkinInfoParseOutcome::LegacyCompatible => {
+            match (has_ini, has_layout_json, has_skininfo_json) {
+                (true, true, _) => SkinClassification::PartialStable,
+                (true, false, _) | (false, false, false) => SkinClassification::Universal,
+                (false, true, _) | (false, false, true) => SkinClassification::LazerOnly,
+            }
+        }
     }
+}
+
+/// Normalizes a skin display name (`trim -> Unicode NFC -> Unicode lowercase`) (`FR-02`).
+#[must_use]
+pub fn normalize_skin_name(raw: &str) -> String {
+    raw.trim().nfc().collect::<String>().to_lowercase()
+}
+
+/// Canonicalizes `skin.ini` gameplay semantics (excluding comments, whitespace, `Name`, `Author`) (`FR-02`).
+#[must_use]
+pub fn canonicalize_skin_ini_semantics(content: &str) -> String {
+    let mut lines = Vec::new();
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with('#')
+            || trimmed.starts_with(';')
+        {
+            continue;
+        }
+        let clean = trimmed
+            .split_once("//")
+            .map_or(trimmed, |(before, _)| before.trim());
+        if clean.is_empty() {
+            continue;
+        }
+        if clean.starts_with('[') && clean.ends_with(']') {
+            lines.push(clean.to_ascii_lowercase());
+        } else if let Some((k, v)) = clean.split_once(':') {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("Name") || key.eq_ignore_ascii_case("Author") {
+                continue;
+            }
+            lines.push(format!("{}:{}", key.to_ascii_lowercase(), v.trim()));
+        } else {
+            lines.push(clean.to_string());
+        }
+    }
+    lines.join("\n")
+}
+
+/// Computes deterministic SHA-256 `content_fingerprint` across non-config assets and required root `skin.ini` (`FR-02`).
+#[must_use]
+pub fn compute_skin_content_fingerprint(
+    non_config_assets: &[(String, String)],
+    skin_ini_content: Option<&str>,
+) -> Option<String> {
+    let ini = skin_ini_content?;
+    let mut normalized: Vec<(String, String)> = Vec::new();
+    for (raw_rel, hash) in non_config_assets {
+        let posix = normalize_rel_posix(raw_rel);
+        if posix.is_empty()
+            || is_os_junk_entry(&posix)
+            || is_root_skin_ini(&posix)
+            || is_root_skininfo_json(&posix)
+            || is_root_lazer_layout_json(&posix)
+        {
+            continue;
+        }
+        let lower_nfc = posix.nfc().collect::<String>().to_lowercase();
+        normalized.push((lower_nfc, hash.trim().to_ascii_lowercase()));
+    }
+
+    if normalized.is_empty() {
+        return None;
+    }
+
+    normalized.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"osu!backup:skin_fp:v1\n");
+    for (lower_nfc, sha_hex) in normalized {
+        hasher.update(lower_nfc.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(sha_hex.as_bytes());
+        hasher.update(b"\n");
+    }
+    hasher.update(b"skin.ini\0");
+    hasher.update(canonicalize_skin_ini_semantics(ini).as_bytes());
+    Some(format!("{:x}", hasher.finalize()))
+}
+
+/// Builds uniform Stable skin ID: `"stable:<sha256_prefix16(canonical_parent_root)>:<folder_name>"` (`FR-03`).
+#[must_use]
+pub fn build_stable_skin_id(canonical_parent_root: &Path, folder_name: &str) -> String {
+    let mut hasher = Sha256::new();
+    let root_norm = canonical_parent_root.to_string_lossy().replace('\\', "/");
+    #[cfg(windows)]
+    let root_key = root_norm.to_lowercase();
+    #[cfg(not(windows))]
+    let root_key = root_norm;
+    hasher.update(root_key.as_bytes());
+    let hex = format!("{:x}", hasher.finalize());
+    format!("stable:{}:{folder_name}", &hex[..16])
+}
+
+/// Builds uniform Lazer skin ID: `"lazer:<uuid_lowercase>"` (`FR-03`).
+#[must_use]
+pub fn build_lazer_skin_id(uuid: &str) -> String {
+    format!("lazer:{}", uuid.trim().to_ascii_lowercase())
+}
+
+fn find_region1_default_skins_dir(stable_root: &Path) -> Option<PathBuf> {
+    let exact = stable_root.join("Skins");
+    if exact.is_dir() {
+        return Some(exact);
+    }
+    let entries = fs::read_dir(stable_root).ok()?;
+    let mut matches: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let p = e.path();
+            (name.eq_ignore_ascii_case("skins") && p.is_dir()).then_some(p)
+        })
+        .collect();
+    matches.sort();
+    matches.into_iter().next()
+}
+
+/// Region 1: resolves authorized canonical Stable skin roots (`<stable_root>/skins` + `SkinDir`s) (`FR-04`).
+#[must_use]
+pub fn resolve_authorized_stable_skin_roots(stable_root: &Path) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+
+    if let Some(default_dir) = find_region1_default_skins_dir(stable_root) {
+        let canon = dunce::canonicalize(&default_dir).unwrap_or(default_dir);
+        if seen.insert(canon.clone()) {
+            roots.push(canon);
+        }
+    }
+
+    for custom_dir in parse_osu_cfg_skin_dirs(stable_root) {
+        let canon = dunce::canonicalize(&custom_dir).unwrap_or(custom_dir);
+        if seen.insert(canon.clone()) {
+            roots.push(canon);
+        }
+    }
+
+    roots
+}
+
+/// Region 2: validates `candidate_skin_dir` is a direct non-symlink child of an authorized root (`FR-04`).
+///
+/// # Errors
+/// Returns `FsError` if containment or symlink checks fail.
+pub fn validate_authorized_stable_skin_dir(
+    stable_root: &Path,
+    candidate_skin_dir: &Path,
+) -> Result<PathBuf, FsError> {
+    if !candidate_skin_dir.exists() {
+        return Err(FsError::UnreadableSourceAsset {
+            path: candidate_skin_dir.to_path_buf(),
+            reason: "Skin directory not found on disk".to_string(),
+        });
+    }
+    if is_path_symlink_or_reparse(candidate_skin_dir, false)? {
+        return Err(FsError::SymlinkRejected(candidate_skin_dir.to_path_buf()));
+    }
+    if !candidate_skin_dir.is_dir() {
+        return Err(FsError::UnreadableSourceAsset {
+            path: candidate_skin_dir.to_path_buf(),
+            reason: "Skin path is not a directory".to_string(),
+        });
+    }
+
+    let canon_dir = dunce::canonicalize(candidate_skin_dir)?;
+    let Some(canon_parent) = canon_dir.parent() else {
+        return Err(FsError::PathGuard(
+            crate::error::PathGuardError::PathTraversalAttempt,
+        ));
+    };
+
+    let authorized_roots = resolve_authorized_stable_skin_roots(stable_root);
+    if authorized_roots.iter().any(|r| r == canon_parent) {
+        Ok(canon_dir)
+    } else {
+        Err(FsError::PathGuard(
+            crate::error::PathGuardError::PathTraversalAttempt,
+        ))
+    }
+}
+
+/// Classifies skin compatibility based on the presence of root configuration files.
+#[must_use]
+pub fn classify_skin_files(filenames: &[&str]) -> SkinClassification {
+    classify_skin_entries(filenames, SkinInfoParseOutcome::NotPresent)
 }
 
 /// Parses `Name` and `Author` metadata from `skin.ini` content.
@@ -87,40 +407,91 @@ pub fn parse_skin_ini_metadata(content: &str) -> (Option<String>, Option<String>
     (name, author)
 }
 
-/// Recursively traverses a folder to compute file count, total bytes, and gather relative paths.
+fn hash_file_sha256(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+struct ScannedSkinFiles {
+    rel_files: Vec<String>,
+    non_config_hashes: Vec<(String, String)>,
+    total_bytes: u64,
+    has_nested_symlink_or_unreadable: bool,
+    root_skin_ini_candidates: Vec<(String, PathBuf)>,
+    root_skininfo_candidates: Vec<(String, PathBuf)>,
+}
+
 fn scan_folder_contents(
     dir: &Path,
     root: &Path,
-    files_out: &mut Vec<String>,
-    total_bytes: &mut u64,
+    out: &mut ScannedSkinFiles,
 ) -> std::io::Result<()> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
-
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
+        if is_symlink_or_reparse_point(&entry)? {
+            out.has_nested_symlink_or_unreadable = true;
+            continue;
+        }
+        let ft = entry.file_type()?;
         let path = entry.path();
-        if path.is_dir() {
-            scan_folder_contents(&path, root, files_out, total_bytes)?;
-        } else if path.is_file() {
-            if let Ok(metadata) = entry.metadata() {
-                *total_bytes += metadata.len();
+        if ft.is_dir() {
+            scan_folder_contents(&path, root, out)?;
+        } else if ft.is_file() {
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let rel_posix = rel.to_string_lossy().replace('\\', "/");
+            if is_os_junk_entry(&rel_posix) {
+                continue;
             }
-            if let Ok(rel) = path.strip_prefix(root) {
-                files_out.push(rel.to_string_lossy().replace('\\', "/"));
+            if let Ok(meta) = entry.metadata() {
+                out.total_bytes = out.total_bytes.saturating_add(meta.len());
+            } else {
+                out.has_nested_symlink_or_unreadable = true;
+                continue;
             }
+            if is_root_skin_ini(&rel_posix) {
+                out.root_skin_ini_candidates
+                    .push((rel_posix.clone(), path.clone()));
+            } else if is_root_skininfo_json(&rel_posix) {
+                out.root_skininfo_candidates
+                    .push((rel_posix.clone(), path.clone()));
+            } else if !is_root_lazer_layout_json(&rel_posix) {
+                match hash_file_sha256(&path) {
+                    Ok(h) => out.non_config_hashes.push((rel_posix.clone(), h)),
+                    Err(_) => out.has_nested_symlink_or_unreadable = true,
+                }
+            }
+            out.rel_files.push(rel_posix);
         }
     }
-
     Ok(())
 }
 
-fn scan_single_skin_dir(skin_path: &Path, folder_name: &str) -> Option<SkinRecord> {
-    let mut rel_files = Vec::new();
-    let mut total_bytes = 0u64;
+fn scan_single_skin_dir(
+    canonical_parent_root: &Path,
+    skin_path: &Path,
+    folder_name: &str,
+) -> Option<SkinRecord> {
+    let mut scanned = ScannedSkinFiles {
+        rel_files: Vec::new(),
+        non_config_hashes: Vec::new(),
+        total_bytes: 0,
+        has_nested_symlink_or_unreadable: false,
+        root_skin_ini_candidates: Vec::new(),
+        root_skininfo_candidates: Vec::new(),
+    };
 
-    if let Err(err) = scan_folder_contents(skin_path, skin_path, &mut rel_files, &mut total_bytes) {
+    if let Err(err) = scan_folder_contents(skin_path, skin_path, &mut scanned) {
         tracing::warn!(
             "Failed to scan skin folder {}: {}",
             skin_path.display(),
@@ -129,34 +500,66 @@ fn scan_single_skin_dir(skin_path: &Path, folder_name: &str) -> Option<SkinRecor
         return None;
     }
 
-    let str_refs: Vec<&str> = rel_files.iter().map(String::as_str).collect();
-    let classification = classify_skin_files(&str_refs);
+    if scanned.rel_files.is_empty() {
+        return None;
+    }
 
-    let ini_candidates = ["skin.ini", "Skin.ini", "SKIN.INI"];
-    let ini_path = ini_candidates
-        .iter()
-        .map(|c| skin_path.join(c))
-        .find(|p| p.is_file());
-    let (name_opt, author_opt) = if let Some(p) = ini_path {
-        fs::read_to_string(&p).map_or((None, None), |content| parse_skin_ini_metadata(&content))
+    scanned
+        .root_skin_ini_candidates
+        .sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    scanned
+        .root_skininfo_candidates
+        .sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+
+    let mut skin_ini_unreadable = false;
+    let skin_ini_text = if let Some((_, ini_path)) = scanned.root_skin_ini_candidates.first() {
+        if let Ok(bytes) = fs::read(ini_path) {
+            Some(decode_skin_ini_bytes(&bytes))
+        } else {
+            skin_ini_unreadable = true;
+            None
+        }
     } else {
-        (None, None)
+        None
     };
+
+    let instantiation = if let Some((_, info_path)) = scanned.root_skininfo_candidates.first() {
+        fs::read(info_path).map_or(SkinInfoParseOutcome::Malformed, |bytes| {
+            parse_skininfo_json_bytes(&bytes)
+        })
+    } else {
+        SkinInfoParseOutcome::NotPresent
+    };
+
+    let str_refs: Vec<&str> = scanned.rel_files.iter().map(String::as_str).collect();
+    let classification = classify_skin_entries(&str_refs, instantiation);
+
+    let (name_opt, author_opt) = skin_ini_text
+        .as_deref()
+        .map_or((None, None), parse_skin_ini_metadata);
 
     let name = name_opt.unwrap_or_else(|| folder_name.to_string());
     let creator = author_opt.unwrap_or_else(|| "Unknown".to_string());
+    let normalized_name = normalize_skin_name(&name);
+    let content_fingerprint = if scanned.has_nested_symlink_or_unreadable || skin_ini_unreadable {
+        None
+    } else {
+        compute_skin_content_fingerprint(&scanned.non_config_hashes, skin_ini_text.as_deref())
+    };
 
     Some(SkinRecord {
-        id: folder_name.to_string(),
+        id: build_stable_skin_id(canonical_parent_root, folder_name),
         name,
         creator,
         source: ClientSourceType::Stable,
         classification,
-        file_count: rel_files.len(),
-        total_bytes,
+        file_count: scanned.rel_files.len(),
+        total_bytes: scanned.total_bytes,
         folder_or_hash_path: skin_path.to_string_lossy().to_string(),
         is_protected: false,
         delete_pending: false,
+        normalized_name,
+        content_fingerprint,
     })
 }
 
@@ -334,64 +737,57 @@ pub fn parse_osu_cfg_skin_dirs(stable_root: &Path) -> Vec<PathBuf> {
 /// # Errors
 /// Returns `FsError` on I/O error scanning directories.
 pub fn scan_stable_skins(stable_root: &Path) -> Result<Vec<SkinRecord>, FsError> {
-    let default_skins_dir = stable_root.join("Skins");
-    let mut search_dirs: Vec<PathBuf> = Vec::new();
-
-    if default_skins_dir.is_dir() {
-        search_dirs.push(default_skins_dir);
+    if !stable_root.is_dir() {
+        return Err(FsError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "osu!stable root directory not found: {}",
+                stable_root.display()
+            ),
+        )));
     }
 
-    for custom_dir in parse_osu_cfg_skin_dirs(stable_root) {
-        let custom_canonical =
-            dunce::canonicalize(&custom_dir).unwrap_or_else(|_| custom_dir.clone());
-        let already_included = search_dirs.iter().any(|d: &PathBuf| {
-            dunce::canonicalize(d).unwrap_or_else(|_| d.clone()) == custom_canonical
-        });
-        if !already_included {
-            search_dirs.push(custom_dir);
-        }
-    }
-
+    let search_dirs = resolve_authorized_stable_skin_roots(stable_root);
     if search_dirs.is_empty() {
         return Ok(Vec::new());
     }
 
     let mut records = Vec::new();
-    let mut seen_names = HashSet::new();
+    let mut seen_canonical_dirs = HashSet::new();
 
     for dir in search_dirs {
-        let read_dir_res = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(err) => {
-                tracing::warn!("Failed to read skin directory {}: {}", dir.display(), err);
+        let entries = fs::read_dir(&dir)?;
+        for entry in entries {
+            let entry = entry?;
+            if is_symlink_or_reparse_point(&entry)? {
+                tracing::warn!(
+                    "Skipping symlink/junction skin folder: {}",
+                    entry.path().display()
+                );
                 continue;
             }
-        };
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
 
-        for entry in read_dir_res {
-            let entry = entry?;
             let skin_path = entry.path();
-            if !skin_path.is_dir() {
+            let canon_skin = dunce::canonicalize(&skin_path).unwrap_or_else(|_| skin_path.clone());
+            if !seen_canonical_dirs.insert(canon_skin) {
                 continue;
             }
 
             let folder_name = entry.file_name().to_string_lossy().to_string();
-            if let Some(record) = scan_single_skin_dir(&skin_path, &folder_name) {
-                let lower_name = record.name.to_lowercase();
-                if seen_names.insert(lower_name) {
-                    records.push(record);
-                } else {
-                    tracing::debug!(
-                        "Skipping duplicate skin name '{}' in {}",
-                        record.name,
-                        skin_path.display()
-                    );
-                }
+            if let Some(record) = scan_single_skin_dir(&dir, &skin_path, &folder_name) {
+                records.push(record);
             }
         }
     }
 
-    records.sort_by_key(|a| a.name.to_lowercase());
+    records.sort_by(|a, b| {
+        a.normalized_name
+            .cmp(&b.normalized_name)
+            .then_with(|| a.id.cmp(&b.id))
+    });
     Ok(records)
 }
 
@@ -517,12 +913,18 @@ mod tests {
         assert!(parsed_dirs.contains(&custom1));
         assert!(parsed_dirs.contains(&custom2));
 
-        // Test scan_stable_skins: should discover Skin A, Skin B, Skin C, and deduplicate Skin A
+        // Test scan_stable_skins: should discover all 4 distinct directories (Skin A, Skin A dup, Skin B, Skin C) under Spec 004 A6
         let skins = scan_stable_skins(stable_root).expect("scan_stable_skins should succeed");
-        assert_eq!(skins.len(), 3);
+        assert_eq!(skins.len(), 4);
         let names: Vec<&str> = skins.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["Skin A", "Skin B", "Skin C"]);
-        // Verify Skin A creator is Mapper1 (from default Skins), not Copycat
-        assert_eq!(skins[0].creator, "Mapper1");
+        assert_eq!(names, vec!["Skin A", "Skin A", "Skin B", "Skin C"]);
+        // Verify both Skin A creators are preserved across distinct directories
+        let creators: Vec<&str> = skins
+            .iter()
+            .filter(|s| s.name == "Skin A")
+            .map(|s| s.creator.as_str())
+            .collect();
+        assert!(creators.contains(&"Mapper1"));
+        assert!(creators.contains(&"Copycat"));
     }
 }

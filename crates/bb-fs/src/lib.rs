@@ -25,7 +25,7 @@ pub use lazer_staging::{dispatch_lazer_cli_import, is_structured_bundle, stage_l
 pub use logger::init_file_logger;
 pub use packaging::{
     extract_archive_to_folder, extract_osk, extract_osz, package_beatmap_osz,
-    package_folder_to_archive, package_skin_osk,
+    package_folder_to_archive, package_skin_osk, PackagedSkinStats,
 };
 pub use path_guards::{
     check_directory_writable, guard_external_url, guard_shell_open_path,
@@ -39,6 +39,12 @@ pub use process::{
 };
 pub use replays::scan_stable_replays;
 pub use skins::{
-    classify_skin_files, parse_osu_cfg_skin_dirs, parse_skin_ini_metadata, scan_stable_skins,
+    build_lazer_skin_id, build_stable_skin_id, canonicalize_skin_ini_semantics,
+    classify_skin_entries, classify_skin_files, compute_skin_content_fingerprint,
+    decode_skin_ini_bytes, is_os_junk_entry, is_root_lazer_layout_json, is_root_skin_ini,
+    is_root_skininfo_json, is_symlink_or_reparse_point, normalize_skin_name,
+    parse_osu_cfg_skin_dirs, parse_skin_ini_metadata, parse_skininfo_json_bytes,
+    resolve_authorized_stable_skin_roots, scan_stable_skins, validate_authorized_stable_skin_dir,
+    SkinInfoParseOutcome,
 };
 pub use zip_verify::{verify_osz_integrity, verify_osz_with_expected_len, ZipIntegrityResult};

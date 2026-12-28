@@ -100,6 +100,25 @@ pub enum FsError {
 
     #[error("Lazer import failed: {0}")]
     LazerImportFailed(String),
+
+    #[error("Archive has no exportable files: {context}")]
+    EmptyArchive { context: String },
+
+    #[error("Symlink or reparse point rejected: {0}")]
+    SymlinkRejected(std::path::PathBuf),
+
+    #[error("Unreadable source asset at {path}: {reason}")]
+    UnreadableSourceAsset {
+        path: std::path::PathBuf,
+        reason: String,
+    },
+
+    #[error("Destination I/O error at {path}: {source}")]
+    DestinationIo {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 impl From<FsError> for IpcError {
@@ -113,7 +132,9 @@ impl From<FsError> for IpcError {
             ),
             FsError::InvalidExecutable(msg) => Self::new(ErrorCode::ShellExecutionBlocked, msg),
             FsError::LazerImportFailed(msg) => Self::new(ErrorCode::LazerImportFailed, msg),
-            FsError::ZipEmpty => Self::new(ErrorCode::ZipEmpty, err.to_string()),
+            FsError::ZipEmpty | FsError::EmptyArchive { .. } => {
+                Self::new(ErrorCode::ZipEmpty, err.to_string())
+            }
             FsError::ZipInvalidSignature => {
                 Self::new(ErrorCode::ZipInvalidSignature, err.to_string())
             }
@@ -124,8 +145,13 @@ impl From<FsError> for IpcError {
             FsError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::NotFound => {
                 Self::new(ErrorCode::FileNotFound, err.to_string())
             }
-            FsError::Io(_) => Self::new(ErrorCode::IoError, err.to_string()),
+            FsError::Io(_)
+            | FsError::UnreadableSourceAsset { .. }
+            | FsError::DestinationIo { .. } => Self::new(ErrorCode::IoError, err.to_string()),
             FsError::ProcessCheckFailed(msg) => Self::new(ErrorCode::InternalError, msg),
+            FsError::SymlinkRejected(_) => {
+                Self::new(ErrorCode::PathTraversalAttempt, err.to_string())
+            }
         }
     }
 }

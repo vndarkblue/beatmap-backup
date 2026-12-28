@@ -1,5 +1,6 @@
 use super::dirty_tracker::record_client_sync_fingerprint;
 use super::stats::count_dir_entries_matching;
+use crate::commands::multi_backup::export_pipeline::ProcessGuardFn;
 use crate::error::IntoIpcError;
 use crate::state::AppState;
 use bb_core::error::{ErrorCode, IpcError};
@@ -50,7 +51,21 @@ pub fn ingest_stable_db_into_connection(
     dir_path: &Path,
     stable_db: bb_osu_db::stable_db::StableDatabase,
 ) -> Result<SyncSummary, IpcError> {
-    ensure_osu_client_not_running(ClientSourceType::Stable, Some(dir_path), None)
+    ingest_stable_db_with_guard(conn, dir_path, stable_db, &ensure_osu_client_not_running)
+}
+
+/// Same as [`ingest_stable_db_into_connection`] with an injectable process guard (`TC-15`).
+///
+/// # Errors
+/// Returns `IpcError` on process-guard violation, SQLite upsert, or metadata persistence failure.
+#[allow(clippy::too_many_lines)]
+pub fn ingest_stable_db_with_guard(
+    conn: &mut rusqlite::Connection,
+    dir_path: &Path,
+    stable_db: bb_osu_db::stable_db::StableDatabase,
+    process_guard_fn: &ProcessGuardFn,
+) -> Result<SyncSummary, IpcError> {
+    process_guard_fn(ClientSourceType::Stable, Some(dir_path), None)
         .map_err(|e| e.into_ipc_error())?;
     let mut sets_map: HashMap<i64, BeatmapSetRecord> = HashMap::new();
     let mut maps: Vec<BeatmapRecord> = Vec::new();
@@ -170,7 +185,10 @@ pub fn ingest_stable_db_into_connection(
     } else {
         0
     };
-    let skins_count = count_dir_entries_matching(dir_path.join("Skins"), false, None);
+    let skin_records = bb_fs::scan_stable_skins(dir_path).map_err(|e| e.into_ipc_error())?;
+    bb_sqlite::replace_skins_by_source(conn, ClientSourceType::Stable, &skin_records)
+        .map_err(|e| e.into_ipc_error())?;
+    let skins_count = skin_records.len();
     let replays_count =
         count_dir_entries_matching(dir_path.join("Data").join("r"), true, Some("osr"));
     let scores_count = read_stable_scores_db(dir_path.join("scores.db"), false)

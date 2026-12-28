@@ -298,6 +298,9 @@
       "cancelExport": "バックアップをキャンセル",
       "exportCancelled": "スキンのバックアップがキャンセルされました",
       "mergeDuplicates": "重複したスキンを統合",
+      "conflictBadge": "同名・異なる内容",
+      "conflictTooltip": "同じ名前でアセットや設定が異なる別のスキンが存在します。データ損失を防ぐため個別に保持されます。",
+      "scanError": "スキンのスキャンに失敗しました: {error}",
       "openFolder": "フォルダを開く",
       "exportSuccess": "{count} 個のスキンを {path} にバックアップしました"
     },

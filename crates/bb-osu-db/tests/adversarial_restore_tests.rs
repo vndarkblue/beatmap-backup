@@ -359,6 +359,7 @@ fn test_adversarial_skin_conflict_policies() {
                 bundled_osk_file: "skins/ChallengerSkin.osk".to_string(),
                 file_count: 2,
                 total_bytes: 500,
+                source: None,
             },
             BbakSkinItem {
                 id: "skin-2".to_string(),
@@ -368,6 +369,7 @@ fn test_adversarial_skin_conflict_policies() {
                 bundled_osk_file: "skins/LazerOnlySkin.osk".to_string(),
                 file_count: 1,
                 total_bytes: 250,
+                source: None,
             },
         ],
         scores: vec![],
@@ -929,6 +931,7 @@ fn test_adversarial_manifest_path_traversal_blocked() {
             bundled_osk_file: "../outside_secret/secret_skin.osk".to_string(),
             file_count: 1,
             total_bytes: 100,
+            source: None,
         }],
         scores: vec![BbakScoreItem {
             id: "evil-score".to_string(),

@@ -57,6 +57,7 @@ fn default_manifest_request(target: BackupOutputTarget) -> UnifiedBackupRequest 
         include_orphaned_and_exported_replays: false,
         selected_set_ids: None,
         selected_skin_ids: None,
+        merge_duplicate_skins: false,
         include_collections: false,
         filter_beatmaps_by_collections: false,
         merge_collection_names: true,

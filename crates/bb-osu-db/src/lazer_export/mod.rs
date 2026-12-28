@@ -1,10 +1,49 @@
 use crate::error::OsuDbError;
 use crate::lazer_realm::LazerBeatmapSet;
 use bb_fs::path_guards::sanitize_archive_filename;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use zip::write::{SimpleFileOptions, ZipWriter};
+
+static LAZER_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn create_unique_lazer_temp_file(target_path: &Path) -> Result<(PathBuf, fs::File), OsuDbError> {
+    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
+    let base = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("skin.osk");
+    let pid = std::process::id();
+
+    for _ in 0..64 {
+        let seq = LAZER_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{base}.{pid}.{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(source) => {
+                return Err(OsuDbError::DestinationIo {
+                    path: candidate,
+                    source,
+                });
+            }
+        }
+    }
+
+    Err(OsuDbError::DestinationIo {
+        path: parent.to_path_buf(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Unable to allocate unique temporary Lazer archive file",
+        ),
+    })
+}
 
 /// Sanitizes an internal ZIP entry path to defend against Zip-Slip vulnerabilities.
 ///
@@ -140,7 +179,7 @@ pub fn export_lazer_skin_osk<P: AsRef<Path>, D: AsRef<Path>>(
 ) -> Result<PathBuf, OsuDbError> {
     let safe_name = sanitize_archive_filename(&skin.name);
     let target_osk_path = destination_dir.as_ref().join(format!("{safe_name}.osk"));
-    export_lazer_skin_osk_to_path(lazer_root, skin, target_osk_path)
+    export_lazer_skin_osk_to_path(lazer_root, skin, target_osk_path).map(|(p, _)| p)
 }
 
 /// Reassembles a Lazer beatmapset directly to an exact allocated `.osz` file path (`FR-03`).
@@ -159,16 +198,149 @@ pub fn export_lazer_beatmapset_osz_to_path<P: AsRef<Path>, F: AsRef<Path>>(
     )
 }
 
-/// Reassembles a Lazer skin directly to an exact allocated `.osk` file path (`FR-03`).
+/// Reassembles a Lazer skin directly to an exact allocated `.osk` file path (`FR-04`, `FR-05`).
 ///
 /// # Errors
-/// Returns `OsuDbError` on Zip-Slip attempts, I/O errors, or atomic write failure.
+/// Returns `OsuDbError` on missing blobs (`MissingSourceAsset`), `EmptyArchive`, Zip-Slip, or `DestinationIo`.
+#[allow(clippy::too_many_lines)]
 pub fn export_lazer_skin_osk_to_path<P: AsRef<Path>, F: AsRef<Path>>(
     lazer_root: P,
     skin: &crate::lazer_realm::LazerSkin,
     target_osk_path: F,
-) -> Result<PathBuf, OsuDbError> {
-    write_lazer_named_files_zip(lazer_root.as_ref(), &skin.files, target_osk_path.as_ref())
+) -> Result<(PathBuf, bb_fs::PackagedSkinStats), OsuDbError> {
+    #[cfg(test)]
+    {
+        export_lazer_skin_osk_inner(
+            lazer_root.as_ref(),
+            skin,
+            target_osk_path.as_ref(),
+            &mut |_| {},
+        )
+    }
+    #[cfg(not(test))]
+    {
+        export_lazer_skin_osk_inner(lazer_root.as_ref(), skin, target_osk_path.as_ref())
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn export_lazer_skin_osk_inner(
+    lazer_root: &Path,
+    skin: &crate::lazer_realm::LazerSkin,
+    target_path: &Path,
+    #[cfg(test)] before_open: &mut dyn FnMut(&Path),
+) -> Result<(PathBuf, bb_fs::PackagedSkinStats), OsuDbError> {
+    let resolved_root = crate::lazer_realm::resolve_lazer_storage_dir(lazer_root);
+
+    if let Some(parent) = target_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|source| OsuDbError::DestinationIo {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+    }
+
+    let (tmp_path, tmp_file) = create_unique_lazer_temp_file(target_path)?;
+
+    let write_res: Result<(usize, u64), OsuDbError> = (|| {
+        let mut zip = ZipWriter::new(tmp_file);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let mut written_entries = 0usize;
+        let mut uncompressed_bytes = 0u64;
+
+        for named_file in &skin.files {
+            let entry_name = sanitize_zip_entry_name(&named_file.filename)?;
+            if entry_name.is_empty() || bb_fs::is_os_junk_entry(&entry_name) {
+                continue;
+            }
+
+            let blob_path =
+                crate::lazer_realm::resolve_lazer_blob_path(&resolved_root, &named_file.file_hash)
+                    .ok_or_else(|| OsuDbError::MissingSourceAsset {
+                        context: format!(
+                            "skin '{}' invalid blob hash for '{}'",
+                            skin.id, entry_name
+                        ),
+                    })?;
+
+            if !blob_path.is_file() {
+                return Err(OsuDbError::MissingSourceAsset {
+                    context: format!("skin '{}' missing blob for '{}'", skin.id, entry_name),
+                });
+            }
+
+            #[cfg(test)]
+            before_open(&blob_path);
+            let file_bytes = fs::read(&blob_path).map_err(|_| OsuDbError::MissingSourceAsset {
+                context: format!("skin '{}' unreadable blob for '{}'", skin.id, entry_name),
+            })?;
+
+            zip.start_file(&entry_name, options)
+                .map_err(|e| OsuDbError::DestinationIo {
+                    path: tmp_path.clone(),
+                    source: std::io::Error::other(e.to_string()),
+                })?;
+            zip.write_all(&file_bytes)
+                .map_err(|source| OsuDbError::DestinationIo {
+                    path: tmp_path.clone(),
+                    source,
+                })?;
+            uncompressed_bytes = uncompressed_bytes.saturating_add(file_bytes.len() as u64);
+            written_entries += 1;
+        }
+
+        let mut inner = zip.finish().map_err(|e| OsuDbError::DestinationIo {
+            path: tmp_path.clone(),
+            source: std::io::Error::other(e.to_string()),
+        })?;
+        inner.flush().map_err(|source| OsuDbError::DestinationIo {
+            path: tmp_path.clone(),
+            source,
+        })?;
+
+        if written_entries == 0 {
+            return Err(OsuDbError::EmptyArchive {
+                context: skin.name.clone(),
+            });
+        }
+
+        Ok((written_entries, uncompressed_bytes))
+    })();
+
+    let (packaged_file_count, uncompressed_bytes) = match write_res {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+    };
+
+    let archive_bytes = fs::metadata(&tmp_path).map(|m| m.len()).map_err(|source| {
+        let _ = fs::remove_file(&tmp_path);
+        OsuDbError::DestinationIo {
+            path: tmp_path.clone(),
+            source,
+        }
+    })?;
+
+    if let Err(err) = bb_fs::atomic::atomic_rename_file(&tmp_path, target_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(OsuDbError::DestinationIo {
+            path: target_path.to_path_buf(),
+            source: std::io::Error::other(err.to_string()),
+        });
+    }
+
+    Ok((
+        target_path.to_path_buf(),
+        bb_fs::PackagedSkinStats {
+            packaged_file_count,
+            uncompressed_bytes,
+            archive_bytes,
+        },
+    ))
 }
 
 /// Formats the canonical `.osz` filename per client convention (`FR-01` / Q3):
@@ -245,6 +417,11 @@ pub fn sum_lazer_named_files_bytes(
 
     total
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "tests.rs"]
+mod spec_004_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

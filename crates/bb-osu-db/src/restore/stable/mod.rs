@@ -14,6 +14,7 @@ use bb_fs::path_guards::resolve_safe_child_path;
 use beatmaps::restore_beatmaps_step;
 use collections::merge_collections_db_step;
 use replays_scores::{merge_scores_db_step, restore_replays_step};
+pub use skins::classify_osk_archive_for_stable;
 use skins::restore_skins_step;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -103,16 +104,76 @@ pub fn restore_stable_installation<F>(
     bundle_path: &Path,
     stable_root: &Path,
     options: &RestoreExecutionOptions,
-    mut progress_fn: F,
+    progress_fn: F,
 ) -> Result<RestoreResult, OsuDbError>
 where
     F: FnMut(&str, usize, usize),
 {
-    bb_fs::ensure_osu_not_running(Some(stable_root))?;
+    restore_stable_installation_with_guard(
+        bundle_path,
+        stable_root,
+        options,
+        |dir| bb_fs::ensure_osu_not_running(Some(dir)),
+        progress_fn,
+    )
+}
 
-    let (manifest, bundle_dir) = load_manifest(bundle_path)?;
+/// Same as [`restore_stable_installation`] with an injectable process guard for deterministic testing (`TC-15`).
+///
+/// # Errors
+/// Returns `OsuDbError` if the process guard rejects or disk/database operations fail.
+#[allow(clippy::too_many_lines)]
+pub fn restore_stable_installation_with_guard<F, G>(
+    bundle_path: &Path,
+    stable_root: &Path,
+    options: &RestoreExecutionOptions,
+    process_guard_fn: G,
+    mut progress_fn: F,
+) -> Result<RestoreResult, OsuDbError>
+where
+    F: FnMut(&str, usize, usize),
+    G: FnOnce(&Path) -> Result<(), bb_fs::FsError>,
+{
+    process_guard_fn(stable_root)?;
+
+    let (manifest, bundle_dir) = match load_manifest(bundle_path) {
+        Ok(loaded) => loaded,
+        Err(OsuDbError::Io(ref io_err))
+            if io_err.kind() == std::io::ErrorKind::NotFound
+                && bundle_path.is_dir()
+                && [
+                    "skins",
+                    "Skins",
+                    "beatmaps",
+                    "Beatmaps",
+                    "replays",
+                    "Replays",
+                    "collections",
+                    "Collections",
+                ]
+                .iter()
+                .any(|d| bundle_path.join(d).is_dir()) =>
+        {
+            (
+                UnifiedManifest {
+                    format_version: 3,
+                    source_client: bb_core::models::backup::ClientSourceType::Hybrid,
+                    created_at: String::new(),
+                    sets: Vec::new(),
+                    collections: Vec::new(),
+                    skins: Vec::new(),
+                    scores: Vec::new(),
+                    pinned_dependencies: Vec::new(),
+                    metadata: bb_core::models::backup::BackupSummaryMetadata::default(),
+                },
+                bundle_path.to_path_buf(),
+            )
+        }
+        Err(err) => return Err(err),
+    };
     let songs_dir = stable_root.join("Songs");
-    let skins_dir = stable_root.join("Skins");
+    let skins_dir = bb_fs::resolve_case_insensitive_child(stable_root, "Skins")
+        .unwrap_or_else(|_| stable_root.join("Skins"));
     let data_r_dir = stable_root.join("Data").join("r");
     let orphaned_dir = stable_root.join("Orphaned_Replays");
     let structured_bundle = is_structured_bundle(bundle_path);

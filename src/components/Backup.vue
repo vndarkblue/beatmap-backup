@@ -127,8 +127,6 @@
 
           <BackupSkinsTab
             v-else-if="toolsSubTab === 'skins'"
-            v-model:model-value-selected-skin-ids="selectedSkinIds"
-            v-model:merge-duplicate-skins="mergeDuplicateSkins"
             :current-locale="currentLocale"
           />
 

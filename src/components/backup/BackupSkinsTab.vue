@@ -255,7 +255,17 @@
                 />
               </td>
               <td class="name-col truncate font-medium text-ink" :title="skin.name">
-                {{ skin.name }}
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <span class="truncate">{{ skin.name }}</span>
+                  <UiTooltip
+                    v-if="skin.hasNameConflict"
+                    :text="$t('backup.skins.conflictTooltip')"
+                  >
+                    <UiBadge size="xs" variant="warning" class="shrink-0">
+                      {{ $t('backup.skins.conflictBadge') }}
+                    </UiBadge>
+                  </UiTooltip>
+                </div>
               </td>
               <td class="creator-col truncate text-ink-2" :title="skin.creator || ''">
                 {{ skin.creator || '—' }}
@@ -342,10 +352,14 @@ import {
   UiTooltip
 } from '@/components/ui'
 
-interface MergedSkinRecord extends Omit<SkinRecord, 'source'> {
-  source: ClientSourceType | 'both'
-  mergedIds?: string[]
-}
+import {
+  buildDisplaySkins,
+  isMergedSkinSelected,
+  resolveSelectedRequestSkinIds,
+  toggleMergedSkinSelection,
+  toggleSelectSkinsBySource,
+  type MergedSkinViewItem
+} from '@/composables/backup/skinMerge'
 
 const props = withDefaults(
   defineProps<{
@@ -358,7 +372,7 @@ const props = withDefaults(
   {
     modelValueSelectedSkinIds: undefined,
     mergeDuplicateSkins: undefined,
-    sources: () => ({ stable: true, lazer: true }),
+    sources: undefined,
     dialogMode: false
   }
 )
@@ -388,7 +402,11 @@ const mergeDuplicateSkins = computed({
     emit('update:mergeDuplicateSkins', val)
   }
 })
-const canMergeDuplicates = computed(() => Boolean(props.sources?.stable && props.sources?.lazer))
+const configuredSources = ref({ stable: false, lazer: false })
+const effectiveSources = computed(() => props.sources ?? configuredSources.value)
+const canMergeDuplicates = computed(() =>
+  Boolean(effectiveSources.value.stable && effectiveSources.value.lazer)
+)
 const isDialogMode = computed(() => Boolean(props.dialogMode))
 
 const isCancelling = ref(false)
@@ -427,58 +445,19 @@ function handleToggleSort(columnKey: SkinSortColumn): void {
 
 const skins = ref<SkinRecord[]>([])
 
-const displaySkins = computed<MergedSkinRecord[]>(() => {
-  if (!mergeDuplicateSkins.value || !canMergeDuplicates.value) {
-    return skins.value
-  }
+const displaySkins = computed<MergedSkinViewItem[]>(() =>
+  buildDisplaySkins(skins.value, {
+    mergeEnabled: mergeDuplicateSkins.value,
+    canMerge: canMergeDuplicates.value
+  })
+)
 
-  const map = new Map<string, MergedSkinRecord>()
-  for (const skin of skins.value) {
-    const key = skin.name.trim().toLowerCase()
-    const existing = map.get(key)
-    if (!existing) {
-      map.set(key, { ...skin, mergedIds: [skin.id] })
-    } else {
-      const isExistingStable = existing.source === 'stable'
-      const isCurrentStable = skin.source === 'stable'
-      const primarySkin = isCurrentStable && !isExistingStable ? skin : existing
-      const secondarySkin = isCurrentStable && !isExistingStable ? existing : skin
-      const mergedIds = [...(existing.mergedIds || [existing.id]), skin.id]
-
-      map.set(key, {
-        ...primarySkin,
-        source: existing.source !== skin.source ? 'both' : existing.source,
-        creator: primarySkin.creator || secondarySkin.creator,
-        fileCount: Math.max(primarySkin.fileCount, secondarySkin.fileCount),
-        totalBytes: Math.max(primarySkin.totalBytes, secondarySkin.totalBytes),
-        mergedIds
-      })
-    }
-  }
-
-  return Array.from(map.values())
-})
-
-function isSkinSelected(skin: MergedSkinRecord): boolean {
-  if (skin.mergedIds && skin.mergedIds.length > 0) {
-    return skin.mergedIds.some((id) => selectedSkinIds.value.includes(id))
-  }
-  return selectedSkinIds.value.includes(skin.id)
+function isSkinSelected(skin: MergedSkinViewItem): boolean {
+  return isMergedSkinSelected(skin, selectedSkinIds.value)
 }
 
-function toggleSkin(skin: MergedSkinRecord, checked: boolean | null): void {
-  const idsToModify = skin.mergedIds && skin.mergedIds.length > 0 ? skin.mergedIds : [skin.id]
-  const currentSet = new Set(selectedSkinIds.value)
-  if (checked) {
-    for (const id of idsToModify) {
-      currentSet.add(id)
-    }
-  } else {
-    for (const id of idsToModify) {
-      currentSet.delete(id)
-    }
-  }
-  selectedSkinIds.value = Array.from(currentSet)
+function toggleSkin(skin: MergedSkinViewItem, checked: boolean | null): void {
+  selectedSkinIds.value = toggleMergedSkinSelection(skin, checked === true, selectedSkinIds.value)
 }
 
 const visibleSelectedCount = computed(() => {
@@ -551,7 +530,7 @@ const filteredSkins = computed(() => {
   })
 })
 
-function isSourceMatch(skin: MergedSkinRecord, target: 'stable' | 'lazer'): boolean {
+function isSourceMatch(skin: MergedSkinViewItem, target: 'stable' | 'lazer'): boolean {
   if (skin.source === 'both') return true
   return skin.source === target
 }
@@ -589,48 +568,11 @@ const isAllLazerSelected = computed(() => {
 })
 
 function toggleSelectSource(target: 'stable' | 'lazer'): void {
-  const isCurrentlyTarget =
-    target === 'stable' ? isAllStableSelected.value : isAllLazerSelected.value
-
-  const newSelected = new Set(selectedSkinIds.value)
-
-  if (isCurrentlyTarget) {
-    const matching = target === 'stable' ? filteredStableSkins.value : filteredLazerSkins.value
-    for (const skin of matching) {
-      newSelected.delete(skin.id)
-      if (skin.mergedIds) {
-        for (const mid of skin.mergedIds) {
-          newSelected.delete(mid)
-        }
-      }
-    }
-  } else {
-    const targetMatching =
-      target === 'stable' ? filteredStableSkins.value : filteredLazerSkins.value
-    const otherExclusive = filteredSkins.value.filter(
-      (s) => s.source === (target === 'stable' ? 'lazer' : 'stable')
-    )
-
-    for (const skin of otherExclusive) {
-      newSelected.delete(skin.id)
-      if (skin.mergedIds) {
-        for (const mid of skin.mergedIds) {
-          newSelected.delete(mid)
-        }
-      }
-    }
-
-    for (const skin of targetMatching) {
-      newSelected.add(skin.id)
-      if (skin.mergedIds) {
-        for (const mid of skin.mergedIds) {
-          newSelected.add(mid)
-        }
-      }
-    }
-  }
-
-  selectedSkinIds.value = Array.from(newSelected)
+  selectedSkinIds.value = toggleSelectSkinsBySource(
+    target,
+    filteredSkins.value,
+    selectedSkinIds.value
+  )
 }
 
 const allSelected = computed(() => {
@@ -680,58 +622,68 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-async function loadSkins(forceRefresh = false): Promise<void> {
+let loadSkinsSeq = 0
+
+async function loadSkins(_forceRefresh = false): Promise<void> {
+  const seq = ++loadSkinsSeq
   isLoading.value = true
   errorMessage.value = ''
+  const scanErrors: string[] = []
   try {
-    if (!forceRefresh && window.electronAPI.multiBackup?.getCachedSkins) {
-      try {
-        const cached = await window.electronAPI.multiBackup.getCachedSkins()
-        if (cached && cached.length > 0) {
-          skins.value = cached
-          isLoading.value = false
-          return
-        }
-      } catch (err: unknown) {
-        console.warn('Failed to load cached skins, falling back to disk scan:', err)
-      }
+    const settings = await window.electronAPI.settings.get()
+    if (seq !== loadSkinsSeq) return
+    configuredSources.value = {
+      stable: Boolean(settings.osuStablePath),
+      lazer: Boolean(settings.osuLazerPath)
     }
 
-    const settings = await window.electronAPI.settings.get()
+    const activeSrc = effectiveSources.value
     const collected: SkinRecord[] = []
 
-    if (props.sources?.stable && settings.osuStablePath) {
+    if (activeSrc.stable && settings.osuStablePath) {
       try {
         const stableSkins = await window.electronAPI.multiBackup.scanSkins(
           'stable',
           settings.osuStablePath
         )
+        if (seq !== loadSkinsSeq) return
         collected.push(...stableSkins)
       } catch (err: unknown) {
-        console.warn('Stable skin scan error:', err)
+        if (seq !== loadSkinsSeq) return
+        scanErrors.push(err instanceof Error ? err.message : String(err))
       }
     }
 
-    if (props.sources?.lazer && settings.osuLazerPath) {
+    if (activeSrc.lazer && settings.osuLazerPath) {
       try {
         const lazerSkins = await window.electronAPI.multiBackup.scanSkins(
           'lazer',
           settings.osuLazerPath
         )
+        if (seq !== loadSkinsSeq) return
         collected.push(...lazerSkins)
       } catch (err: unknown) {
-        console.warn('Lazer skin scan error:', err)
+        if (seq !== loadSkinsSeq) return
+        scanErrors.push(err instanceof Error ? err.message : String(err))
       }
     }
 
+    if (seq !== loadSkinsSeq) return
     skins.value = collected
-  } catch (err: unknown) {
-    const isTauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-    if (isTauriRuntime) {
-      errorMessage.value = err instanceof Error ? err.message : String(err)
+    if (scanErrors.length > 0) {
+      errorMessage.value = t('backup.skins.scanError', {
+        error: scanErrors.join(' · ')
+      })
     }
+  } catch (err: unknown) {
+    if (seq !== loadSkinsSeq) return
+    errorMessage.value = t('backup.skins.scanError', {
+      error: err instanceof Error ? err.message : String(err)
+    })
   } finally {
-    isLoading.value = false
+    if (seq === loadSkinsSeq) {
+      isLoading.value = false
+    }
   }
 }
 
@@ -784,7 +736,11 @@ async function exportSelectedSkins(): Promise<void> {
 
     console.debug(`[${new Date().toLocaleTimeString()}] Target folder: ${targetDir}`)
 
-    const selectedSet = new Set(selectedSkinIds.value)
+    const expandedIds = resolveSelectedRequestSkinIds(skins.value, selectedSkinIds.value, {
+      mergeEnabled: mergeDuplicateSkins.value,
+      canMerge: canMergeDuplicates.value
+    })
+    const selectedSet = new Set(expandedIds)
     const chosenSkins = skins.value.filter((s) => selectedSet.has(s.id))
     const hasStable = chosenSkins.some((s) => s.source === 'stable')
     const hasLazer = chosenSkins.some((s) => s.source === 'lazer')
@@ -795,9 +751,9 @@ async function exportSelectedSkins(): Promise<void> {
           ? 'lazer'
           : hasStable
             ? 'stable'
-            : props.sources?.stable && props.sources?.lazer
+            : effectiveSources.value.stable && effectiveSources.value.lazer
               ? 'hybrid'
-              : props.sources?.lazer
+              : effectiveSources.value.lazer
                 ? 'lazer'
                 : 'stable'
 
@@ -813,7 +769,8 @@ async function exportSelectedSkins(): Promise<void> {
       backupSelectedMapReplays: false,
       includeOrphanedAndExportedReplays: false,
       selectedSetIds: null,
-      selectedSkinIds: selectedSkinIds.value,
+      selectedSkinIds: expandedIds,
+      mergeDuplicateSkins: canMergeDuplicates.value ? mergeDuplicateSkins.value : false,
       includeCollections: false,
       mergeCollectionNames: false,
       selectedCollectionKeys: null

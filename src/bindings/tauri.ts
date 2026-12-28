@@ -31,8 +31,8 @@ export const commands = {
 	syncMissingCollectionMaps: (options: CollectionSyncOptions_Deserialize | null) => typedError<CollectionSyncResultDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("sync_missing_collection_maps", { options })),
 	inspectBbak: (filePath: string) => typedError<BbakPreview, IpcError_Serialize>(__TAURI_INVOKE("inspect_bbak", { filePath })),
 	estimateBackup: (options: BackupEstimateOptions_Deserialize) => typedError<BackupEstimateDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("estimate_backup", { options })),
-	getCachedSkins: () => typedError<SkinRecord[], IpcError_Serialize>(__TAURI_INVOKE("get_cached_skins")),
-	scanSkins: (clientType: ClientSourceType, clientPath: string) => typedError<SkinRecord[], IpcError_Serialize>(__TAURI_INVOKE("scan_skins", { clientType, clientPath })),
+	getCachedSkins: () => typedError<SkinRecord_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("get_cached_skins")),
+	scanSkins: (clientType: ClientSourceType, clientPath: string) => typedError<SkinRecord_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("scan_skins", { clientType, clientPath })),
 	scanScores: (clientType: ClientSourceType, clientPath: string) => typedError<ScoreRecord_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("scan_scores", { clientType, clientPath })),
 	runUnifiedBackup: (request: UnifiedBackupRequest_Deserialize) => typedError<UnifiedBackupResult, IpcError_Serialize>(__TAURI_INVOKE("run_unified_backup", { request })),
 	cancelMultiBackup: () => __TAURI_INVOKE<void>("cancel_multi_backup"),
@@ -1317,7 +1317,10 @@ export type SkinClassification =
 export type SkinConflictPolicy = "skip" | "overwrite";
 
 /**  Discovered user skin metadata across Stable and Lazer clients. */
-export type SkinRecord = {
+export type SkinRecord = SkinRecord_Serialize | SkinRecord_Deserialize;
+
+/**  Discovered user skin metadata across Stable and Lazer clients. */
+export type SkinRecord_Deserialize = {
 	id: string,
 	name: string,
 	creator: string,
@@ -1328,6 +1331,24 @@ export type SkinRecord = {
 	folderOrHashPath: string,
 	isProtected: boolean,
 	deletePending: boolean,
+	normalizedName?: string,
+	contentFingerprint?: string | null,
+};
+
+/**  Discovered user skin metadata across Stable and Lazer clients. */
+export type SkinRecord_Serialize = {
+	id: string,
+	name: string,
+	creator: string,
+	source: ClientSourceType,
+	classification: SkinClassification,
+	fileCount: number,
+	totalBytes: number,
+	folderOrHashPath: string,
+	isProtected: boolean,
+	deletePending: boolean,
+	normalizedName: string,
+	contentFingerprint: string | null,
 };
 
 /**  Sort field options for querying beatmapsets. */
@@ -1395,6 +1416,7 @@ export type UnifiedBackupRequest_Deserialize = {
 	includeOrphanedAndExportedReplays: boolean,
 	selectedSetIds?: number[] | null,
 	selectedSkinIds?: string[] | null,
+	mergeDuplicateSkins?: boolean,
 	includeCollections: boolean,
 	filterBeatmapsByCollections?: boolean,
 	mergeCollectionNames: boolean,
@@ -1413,6 +1435,7 @@ export type UnifiedBackupRequest_Serialize = {
 	includeOrphanedAndExportedReplays: boolean,
 	selectedSetIds: number[] | null,
 	selectedSkinIds: string[] | null,
+	mergeDuplicateSkins: boolean,
 	includeCollections: boolean,
 	filterBeatmapsByCollections: boolean,
 	mergeCollectionNames: boolean,

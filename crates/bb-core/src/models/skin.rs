@@ -28,4 +28,8 @@ pub struct SkinRecord {
     pub folder_or_hash_path: String, // Absolute directory or Lazer storage reference
     pub is_protected: bool,          // Lazer default skin flag (built-in)
     pub delete_pending: bool,
+    #[serde(default)]
+    pub normalized_name: String,
+    #[serde(default)]
+    pub content_fingerprint: Option<String>,
 }

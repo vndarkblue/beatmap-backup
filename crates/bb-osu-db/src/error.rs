@@ -47,4 +47,14 @@ pub enum OsuDbError {
 
     #[error("Archive has no exportable files: {context}")]
     EmptyArchive { context: String },
+
+    #[error("Missing source asset: {context}")]
+    MissingSourceAsset { context: String },
+
+    #[error("Destination I/O error at {path}: {source}")]
+    DestinationIo {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }

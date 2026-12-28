@@ -19,7 +19,7 @@ export function createSettingsBridge(): ElectronApi['settings'] {
         osuLazerResolvedDataPath: s.osuLazerDir ? joinPath(s.osuLazerDir, 'files') : '',
         autoDetectWarningDismissed: false,
         downloadThreadCount: s.maxParallelDownloads,
-        selectedMirrors: s.mirrors
+        selectedMirrors: (s.mirrors ?? [])
           .filter((m) => m.enabled)
           .map((m) => mapMirrorIdToName(m.id) || m.id),
         waitForDownloadsOnPause: s.waitForDownloadsOnPause,

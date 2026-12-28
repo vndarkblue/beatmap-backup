@@ -29,7 +29,8 @@ pub use scores_repo::{
     ReplayDependencyRow,
 };
 pub use skins_repo::{
-    clear_skins_by_source, count_skins, delete_skin, get_all_skins, get_skin_by_id, upsert_skins,
+    clear_skins_by_source, count_skins, delete_skin, get_all_skins, get_skin_by_id,
+    replace_skins_by_source, upsert_skins,
 };
 pub use stats::{get_facet_counts, get_library_stats, resolve_missing_collection_maps};
 pub use upsert::{sync_collection_cache, upsert_beatmapsets, UpsertSummary};

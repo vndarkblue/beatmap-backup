@@ -298,6 +298,9 @@
       "cancelExport": "Hủy sao lưu",
       "exportCancelled": "Đã hủy sao lưu skin",
       "mergeDuplicates": "Gộp skin trùng",
+      "conflictBadge": "Cùng tên, khác nội dung",
+      "conflictTooltip": "Có skin khác trùng tên nhưng khác tệp tài nguyên hoặc cấu hình. Cả hai skin được giữ riêng để tránh mất dữ liệu.",
+      "scanError": "Không thể quét skin: {error}",
       "openFolder": "Mở thư mục",
       "exportSuccess": "Đã sao lưu thành công {count} skin vào {path}"
     },

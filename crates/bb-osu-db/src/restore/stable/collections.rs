@@ -12,7 +12,11 @@ pub(super) fn merge_collections_db_step(
     manifest: &UnifiedManifest,
     options: &RestoreExecutionOptions,
 ) -> Result<(usize, String), OsuDbError> {
-    bb_fs::ensure_osu_not_running(Some(stable_root))?;
+    bb_fs::ensure_osu_client_not_running(
+        bb_core::models::backup::ClientSourceType::Stable,
+        Some(stable_root).filter(|p| !p.as_os_str().is_empty()),
+        None,
+    )?;
     let coll_db_path = stable_root.join("collection.db");
     let mut target_coll_db = if coll_db_path.is_file() {
         read_stable_collections(&coll_db_path, false)?

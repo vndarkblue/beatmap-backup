@@ -2,14 +2,16 @@
 
 use bb_core::models::backup::{
     BackupSummaryMetadata, BbakBeatmapItem, BbakCollectionItem, BbakManifestV3, BbakScoreItem,
-    BbakSetItemV3, ClientSourceType,
+    BbakSetItemV3, ClientSourceType, DependencyPinReason, PinnedDependencyItem,
 };
 use bb_core::models::restore::{
     CollectionMergeMode, RestoreExecutionOptions, ScoreMergePolicy, SkinConflictPolicy,
 };
 use bb_osu_db::{
     compute_osu_md5, inspect_restore_bundle_logic, inspect_restore_bundle_logic_with_progress,
-    load_manifest, restore_stable_installation, write_osu_string,
+    load_manifest, read_stable_collections, read_stable_db_header, read_stable_scores_db,
+    restore_stable_installation, restore_stable_installation_with_guard, write_osu_string,
+    OsuDbError,
 };
 use byteorder::{LittleEndian, WriteBytesExt};
 use std::fs;
@@ -474,4 +476,208 @@ fn test_restore_stable_extracts_downloaded_osz_and_passes_chot_chan_2() {
         .join("r")
         .join("replayhash_dl_test.osr")
         .is_file());
+}
+
+fn write_test_osr_file(osr_path: &std::path::Path, beatmap_md5: &str, replay_hash: &str) {
+    let mut bytes = Vec::new();
+    bytes.write_u8(0).unwrap();
+    bytes.write_i32::<LittleEndian>(20_250_108).unwrap();
+    write_osu_string(&mut bytes, beatmap_md5);
+    write_osu_string(&mut bytes, "Tester");
+    write_osu_string(&mut bytes, replay_hash);
+    bytes.write_i16::<LittleEndian>(100).unwrap();
+    bytes.write_i16::<LittleEndian>(0).unwrap();
+    bytes.write_i16::<LittleEndian>(0).unwrap();
+    bytes.write_i16::<LittleEndian>(0).unwrap();
+    bytes.write_i16::<LittleEndian>(0).unwrap();
+    bytes.write_i16::<LittleEndian>(0).unwrap();
+    bytes.write_i32::<LittleEndian>(500_000).unwrap();
+    bytes.write_i16::<LittleEndian>(200).unwrap();
+    bytes.write_u8(1).unwrap();
+    bytes.write_i32::<LittleEndian>(0).unwrap();
+    write_osu_string(&mut bytes, "");
+    bytes
+        .write_i64::<LittleEndian>(638_000_000_000_000_000)
+        .unwrap();
+    bytes.write_i32::<LittleEndian>(0).unwrap();
+    bytes.write_i64::<LittleEndian>(1).unwrap();
+    fs::write(osr_path, bytes).unwrap();
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn test_f04_drifted_modified_diffs_not_marked_safe_during_inspect_or_restore() {
+    // Subcase A: set.id > 0, set.bundled_osz_file = None, pin.bundled_osz_file = None (LocallyEdited)
+    let temp_dir = tempdir().unwrap();
+    let bundle_a = temp_dir.path().join("bundle_a");
+    let replays_a = bundle_a.join("replays");
+    fs::create_dir_all(&replays_a).unwrap();
+
+    let drifted_md5 = "11111111111111111111111111111111".to_string();
+    write_test_osr_file(&replays_a.join("drifted_a.osr"), &drifted_md5, "rhash_a");
+
+    let manifest_a = BbakManifestV3 {
+        format_version: 3,
+        app_version: "0.1.0".to_string(),
+        created_at: "2026-10-28T02:00:00Z".to_string(),
+        source_client: ClientSourceType::Stable,
+        metadata: BackupSummaryMetadata::default(),
+        sets: vec![BbakSetItemV3 {
+            id: 555_666,
+            artist: "xi".to_string(),
+            title: "Blue Zenith".to_string(),
+            creator: "Asphyxia".to_string(),
+            folder_name: None,
+            bundled_osz_file: None,
+            beatmaps: vec![BbakBeatmapItem {
+                md5: drifted_md5.clone(),
+                diff_name: "Locally Edited".to_string(),
+                mode: 0,
+                online_id: 777_888,
+                star_rating: 7.27,
+            }],
+        }],
+        collections: vec![],
+        skins: vec![],
+        scores: vec![BbakScoreItem {
+            id: "s_a".to_string(),
+            beatmap_md5: drifted_md5.clone(),
+            beatmap_online_id: 777_888,
+            beatmap_set_id: 555_666,
+            beatmap_set_uuid: None,
+            ruleset_id: 0,
+            player_name: "Tester".to_string(),
+            total_score: 500_000,
+            max_combo: 200,
+            accuracy: 99.0,
+            rank: "S".to_string(),
+            date: "2026-10-28".to_string(),
+            date_ticks: 0,
+            mods: 0,
+            mods_json: None,
+            replay_hash: "rhash_a".to_string(),
+            bundled_osr_file: Some("replays/drifted_a.osr".to_string()),
+            is_lazer_score: false,
+            c300: 0,
+            c100: 0,
+            c50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            perfect: false,
+            online_score_id: 0,
+            additional_mods: None,
+            score_version: None,
+            hp_graph: None,
+        }],
+        pinned_dependencies: vec![PinnedDependencyItem {
+            beatmap_md5: drifted_md5.clone(),
+            beatmap_set_id: 555_666,
+            beatmap_title: Some("Blue Zenith".to_string()),
+            diff_name: Some("Locally Edited".to_string()),
+            reason: DependencyPinReason::LocallyEdited,
+            bundled_osz_file: None,
+            online_resolved: false,
+        }],
+    };
+    fs::write(
+        bundle_a.join("manifest.bbak"),
+        serde_json::to_string(&manifest_a).unwrap(),
+    )
+    .unwrap();
+
+    let stable_a = temp_dir.path().join("stable_a");
+    fs::create_dir_all(&stable_a).unwrap();
+    let inspect_a =
+        inspect_restore_bundle_logic(&bundle_a, ClientSourceType::Stable, &stable_a).unwrap();
+    assert_eq!(inspect_a.step2.replays_safe, 0);
+    assert_eq!(inspect_a.step2.replays_missing_md5, 1);
+    assert_eq!(inspect_a.step2.orphaned_replays.len(), 1);
+
+    let res_a = restore_stable_installation_with_guard(
+        &bundle_a,
+        &stable_a,
+        &RestoreExecutionOptions {
+            restore_beatmaps: true,
+            restore_scores: true,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _| {},
+    )
+    .unwrap();
+    assert_eq!(res_a.replays_restored, 0);
+    assert_eq!(res_a.replays_quarantined, 1);
+
+    // Subcase B: set.bundled_osz_file = Some("beatmaps/555666.osz") with a DIFFERENT MD5 inside the `.osz`
+    let bundle_b = temp_dir.path().join("bundle_b");
+    let beatmaps_b = bundle_b.join("beatmaps");
+    let replays_b = bundle_b.join("replays");
+    fs::create_dir_all(&beatmaps_b).unwrap();
+    fs::create_dir_all(&replays_b).unwrap();
+
+    let actual_osu_content = b"osu file format v14
+[Metadata]
+Title:Blue Zenith
+Artist:xi
+Version:Actual In OSZ
+";
+    let actual_osz_md5 = compute_osu_md5(actual_osu_content);
+    assert_ne!(actual_osz_md5, drifted_md5);
+    {
+        let osz_file = fs::File::create(beatmaps_b.join("555666.osz")).unwrap();
+        let mut zip = ZipWriter::new(osz_file);
+        zip.start_file("diff.osu", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(actual_osu_content).unwrap();
+        zip.finish().unwrap();
+    }
+    write_test_osr_file(&replays_b.join("drifted_b.osr"), &drifted_md5, "rhash_b");
+
+    let mut manifest_b = manifest_a;
+    manifest_b.sets[0].bundled_osz_file = Some("beatmaps/555666.osz".to_string());
+    manifest_b.scores[0].bundled_osr_file = Some("replays/drifted_b.osr".to_string());
+    manifest_b.scores[0].replay_hash = "rhash_b".to_string();
+    manifest_b.pinned_dependencies[0].reason = DependencyPinReason::TrainerDiff;
+    manifest_b.pinned_dependencies[0].bundled_osz_file = None;
+    fs::write(
+        bundle_b.join("manifest.bbak"),
+        serde_json::to_string(&manifest_b).unwrap(),
+    )
+    .unwrap();
+
+    let stable_b = temp_dir.path().join("stable_b");
+    fs::create_dir_all(&stable_b).unwrap();
+    let inspect_b =
+        inspect_restore_bundle_logic(&bundle_b, ClientSourceType::Stable, &stable_b).unwrap();
+    assert_eq!(inspect_b.step2.replays_safe, 0);
+    assert_eq!(inspect_b.step2.replays_missing_md5, 1);
+
+    let res_b = restore_stable_installation_with_guard(
+        &bundle_b,
+        &stable_b,
+        &RestoreExecutionOptions {
+            restore_beatmaps: true,
+            restore_scores: true,
+            ..Default::default()
+        },
+        |_| Ok(()),
+        |_, _, _| {},
+    )
+    .unwrap();
+    assert_eq!(res_b.beatmaps_restored, 1);
+    assert_eq!(res_b.replays_restored, 0);
+    assert_eq!(res_b.replays_quarantined, 1);
+}
+
+#[test]
+fn test_f02_single_component_relative_db_paths_pass_none_to_stable_guard() {
+    let err_db = read_stable_db_header(std::path::Path::new("nonexistent_osu.db"), true);
+    assert!(matches!(err_db, Err(OsuDbError::Io(_))));
+
+    let err_col = read_stable_collections(std::path::Path::new("nonexistent_collection.db"), true);
+    assert!(matches!(err_col, Err(OsuDbError::Io(_))));
+
+    let err_scores = read_stable_scores_db(std::path::Path::new("nonexistent_scores.db"), true);
+    assert!(matches!(err_scores, Err(OsuDbError::Io(_))));
 }

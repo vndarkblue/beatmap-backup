@@ -1,12 +1,13 @@
 use crate::error::IntoIpcError;
 use crate::state::AppState;
 use bb_core::error::{ErrorCode, IpcError};
+use bb_core::models::backup::ClientSourceType;
 use bb_core::models::collection::{
     CollectionInfo, CollectionInput, CollectionSource, CollectionSyncOptions,
     CollectionSyncResultDto,
 };
 use bb_downloader::{DownloadError, OsuDirectClient};
-use bb_fs::process::is_osu_process_running;
+use bb_fs::process::ensure_osu_client_not_running;
 use bb_osu_db::collection_db::{
     write_stable_collections, StableCollection, StableCollectionDatabase,
 };
@@ -68,13 +69,8 @@ pub async fn save_stable_collections(
         ));
     }
 
-    let check = is_osu_process_running(Some(&dir_path)).map_err(|e| e.into_ipc_error())?;
-    if check.running {
-        return Err(IpcError::new(
-            ErrorCode::OsuProcessRunning,
-            "Cannot save collections while osu! is running. Please close osu! first.",
-        ));
-    }
+    ensure_osu_client_not_running(ClientSourceType::Stable, Some(&dir_path), None)
+        .map_err(|e| e.into_ipc_error())?;
 
     let db_conn = state.db_conn.clone();
 

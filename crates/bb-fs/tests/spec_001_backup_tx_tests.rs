@@ -550,3 +550,50 @@ fn tc09_process_classifier_and_xdg_detect_windows_wine_appimage_flatpak_and_arch
         Some(clean_home.join(".local").join("share").join("osu"))
     );
 }
+
+#[test]
+fn f02_wine_comm_with_target_dir_and_lazer_marker_dir_process_guard() {
+    // 1. Wine comm == "osu!.exe" with exe_path == "/usr/bin/wine64-preloader" and target_dir = Some(...)
+    let wine_comm_osu = ObservedProcess {
+        pid: 206,
+        name: "osu!.exe".to_string(),
+        exe_path: Some(PathBuf::from("/usr/bin/wine64-preloader")),
+        cmdline: vec![],
+    };
+    assert!(matches_running_osu_client(
+        &wine_comm_osu,
+        ClientSourceType::Stable,
+        Some(Path::new("/home/player/osu-stable"))
+    ));
+    assert!(!matches_running_osu_client(
+        &wine_comm_osu,
+        ClientSourceType::Lazer,
+        Some(Path::new("/home/player/osu-lazer"))
+    ));
+
+    // 2. Empty target_dir fails safe instead of returning false
+    let win_other = ObservedProcess {
+        pid: 207,
+        name: "osu!.exe".to_string(),
+        exe_path: Some(PathBuf::from(r"D:\Games\osu!\osu!.exe")),
+        cmdline: vec![r"D:\Games\osu!\osu!.exe".to_string()],
+    };
+    assert!(matches_running_osu_client(
+        &win_other,
+        ClientSourceType::Stable,
+        Some(Path::new(""))
+    ));
+
+    // 3. is_osu_process_running handles mock Lazer client.realm / storage.ini dirs and empty Path::new("")
+    let temp = tempfile::tempdir().unwrap();
+    let lazer_realm = temp.path().join("lazer_realm");
+    fs::create_dir_all(&lazer_realm).unwrap();
+    fs::write(lazer_realm.join("client.realm"), b"realm").unwrap();
+    assert!(bb_fs::is_osu_process_running(Some(&lazer_realm)).is_ok());
+
+    let lazer_ini = temp.path().join("lazer_ini");
+    fs::create_dir_all(&lazer_ini).unwrap();
+    fs::write(lazer_ini.join("storage.ini"), b"FullPath = .").unwrap();
+    assert!(bb_fs::is_osu_process_running(Some(&lazer_ini)).is_ok());
+    assert!(bb_fs::is_osu_process_running(Some(Path::new(""))).is_ok());
+}

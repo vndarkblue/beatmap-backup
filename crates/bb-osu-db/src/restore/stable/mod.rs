@@ -47,6 +47,38 @@ fn resolve_stable_subdir(stable_root: &Path, rel: &str) -> Result<PathBuf, OsuDb
     Ok(resolved)
 }
 
+enum BundledOszMd5s<'a> {
+    NotBundled,
+    DummyNonZip,
+    ZipMd5s(&'a HashSet<String>),
+}
+
+fn load_bundled_osz_md5s<'a>(
+    cache: &'a mut HashMap<String, Option<HashSet<String>>>,
+    bundle_dir: &Path,
+    rel_osz: &str,
+) -> BundledOszMd5s<'a> {
+    let Some(osz_abs) = resolve_safe_child_path(bundle_dir, rel_osz)
+        .ok()
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            resolve_safe_child_path(&bundle_dir.join("beatmaps"), rel_osz)
+                .ok()
+                .filter(|p| p.is_file())
+        })
+    else {
+        return BundledOszMd5s::NotBundled;
+    };
+    if !cache.contains_key(rel_osz) {
+        let parsed = crate::osz_metadata::collect_osz_osu_md5s(&osz_abs).ok();
+        cache.insert(rel_osz.to_string(), parsed);
+    }
+    match cache.get(rel_osz).and_then(Option::as_ref) {
+        Some(md5s) => BundledOszMd5s::ZipMd5s(md5s),
+        None => BundledOszMd5s::DummyNonZip,
+    }
+}
+
 fn collect_target_installed_md5s(
     stable_root: &Path,
     songs_dir: &Path,
@@ -88,28 +120,62 @@ fn collect_target_installed_md5s(
     }
 
     if options.restore_beatmaps && beatmaps_restored > 0 {
+        let drifted_or_unbundled_md5s: HashSet<String> = manifest
+            .pinned_dependencies
+            .iter()
+            .filter(|pin| {
+                pin.reason != bb_core::models::backup::DependencyPinReason::CleanOnline
+                    && pin.bundled_osz_file.is_none()
+            })
+            .map(|pin| pin.beatmap_md5.to_ascii_lowercase())
+            .collect();
+
+        let mut osz_md5_cache: HashMap<String, Option<HashSet<String>>> = HashMap::new();
+
         for set in &manifest.sets {
-            if let Some(rel_osz) = &set.bundled_osz_file {
-                let exists_in_bundle = resolve_safe_child_path(bundle_dir, rel_osz)
-                    .is_ok_and(|p| p.is_file())
-                    || resolve_safe_child_path(&bundle_dir.join("beatmaps"), rel_osz)
-                        .is_ok_and(|p| p.is_file());
-                if exists_in_bundle {
-                    for bm in &set.beatmaps {
-                        target_installed_md5s.insert(bm.md5.to_ascii_lowercase());
+            let bundled = set
+                .bundled_osz_file
+                .as_deref()
+                .map_or(BundledOszMd5s::NotBundled, |rel| {
+                    load_bundled_osz_md5s(&mut osz_md5_cache, bundle_dir, rel)
+                });
+            match bundled {
+                BundledOszMd5s::ZipMd5s(real_md5s) => {
+                    for md5 in real_md5s {
+                        target_installed_md5s.insert(md5.to_ascii_lowercase());
                     }
                 }
+                BundledOszMd5s::DummyNonZip => {
+                    for bm in &set.beatmaps {
+                        let md5_lower = bm.md5.to_ascii_lowercase();
+                        if !md5_lower.is_empty() && !drifted_or_unbundled_md5s.contains(&md5_lower)
+                        {
+                            target_installed_md5s.insert(md5_lower);
+                        }
+                    }
+                }
+                BundledOszMd5s::NotBundled => {}
             }
         }
         for pin in &manifest.pinned_dependencies {
-            if let Some(rel_osz) = &pin.bundled_osz_file {
-                let exists_in_bundle = resolve_safe_child_path(bundle_dir, rel_osz)
-                    .is_ok_and(|p| p.is_file())
-                    || resolve_safe_child_path(&bundle_dir.join("beatmaps"), rel_osz)
-                        .is_ok_and(|p| p.is_file());
-                if exists_in_bundle {
-                    target_installed_md5s.insert(pin.beatmap_md5.to_ascii_lowercase());
+            if pin.beatmap_md5.is_empty() {
+                continue;
+            }
+            let md5_lower = pin.beatmap_md5.to_ascii_lowercase();
+            let bundled = pin
+                .bundled_osz_file
+                .as_deref()
+                .map_or(BundledOszMd5s::NotBundled, |rel| {
+                    load_bundled_osz_md5s(&mut osz_md5_cache, bundle_dir, rel)
+                });
+            match bundled {
+                BundledOszMd5s::ZipMd5s(real_md5s) if real_md5s.contains(&md5_lower) => {
+                    target_installed_md5s.insert(md5_lower);
                 }
+                BundledOszMd5s::DummyNonZip => {
+                    target_installed_md5s.insert(md5_lower);
+                }
+                _ => {}
             }
         }
     }
@@ -144,7 +210,13 @@ where
         bundle_path,
         stable_root,
         options,
-        |dir| bb_fs::ensure_osu_not_running(Some(dir)),
+        |dir| {
+            bb_fs::ensure_osu_client_not_running(
+                bb_core::models::backup::ClientSourceType::Stable,
+                Some(dir).filter(|p| !p.as_os_str().is_empty()),
+                None,
+            )
+        },
         progress_fn,
     )
 }

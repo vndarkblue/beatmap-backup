@@ -235,7 +235,7 @@ fn tc07_lazer_export_resolves_storage_ini_sums_bytes_and_rejects_empty_archive()
         assert_eq!(got_mp3, mp3_bytes);
     }
 
-    // Partial missing asset (2 of 3 hashes exist) -> succeeds with only the 2 valid entries
+    // Partial missing asset (2 of 3 hashes exist) -> MissingSourceAsset error & no partial `.osz` created
     let partial_set = make_lazer_set(
         "11111111-2222-3333-4444-555555555555",
         -1,
@@ -260,23 +260,19 @@ fn tc07_lazer_export_resolves_storage_ini_sums_bytes_and_rejects_empty_archive()
         expected_bytes
     );
     let partial_path = out_dir.join("partial_valid.osz");
-    export_lazer_beatmapset_osz_to_path(&lazer_config, &partial_set, &partial_path).unwrap();
-    {
-        let reader = fs::File::open(&partial_path).unwrap();
-        let mut archive = zip::ZipArchive::new(reader).unwrap();
-        assert_eq!(archive.len(), 2);
-        assert!(archive.by_name("missing_bg.jpg").is_err());
+    let partial_err =
+        export_lazer_beatmapset_osz_to_path(&lazer_config, &partial_set, &partial_path)
+            .unwrap_err();
+    assert!(
+        matches!(partial_err, OsuDbError::MissingSourceAsset { .. }),
+        "Expected MissingSourceAsset error for missing blob, got: {partial_err:?}"
+    );
+    assert!(
+        !partial_path.exists(),
+        "Must NOT create a partial .osz archive when a blob is missing"
+    );
 
-        let mut got_osu = Vec::new();
-        archive
-            .by_name("map.osu")
-            .unwrap()
-            .read_to_end(&mut got_osu)
-            .unwrap();
-        assert_eq!(got_osu, osu_bytes);
-    }
-
-    // Missing hashes -> EmptyArchive error & zero `.osz` created
+    // All blobs missing -> MissingSourceAsset error & zero `.osz` created
     let missing_set = make_lazer_set(
         "99999999-8888-7777-6666-555555555555",
         -1,
@@ -291,12 +287,26 @@ fn tc07_lazer_export_resolves_storage_ini_sums_bytes_and_rejects_empty_archive()
         0
     );
 
-    let empty_target = out_dir.join("should_not_exist.osz");
-    let err = export_lazer_beatmapset_osz_to_path(&lazer_config, &missing_set, &empty_target)
+    let missing_target = out_dir.join("missing_should_not_exist.osz");
+    let err = export_lazer_beatmapset_osz_to_path(&lazer_config, &missing_set, &missing_target)
         .unwrap_err();
     assert!(
-        matches!(err, OsuDbError::EmptyArchive { .. }),
-        "Expected EmptyArchive error, got: {err:?}"
+        matches!(err, OsuDbError::MissingSourceAsset { .. }),
+        "Expected MissingSourceAsset error, got: {err:?}"
+    );
+    assert!(
+        !missing_target.exists(),
+        "Must NOT write an .osz archive when source blobs are missing"
+    );
+
+    // Zero exportable entries -> EmptyArchive error & zero `.osz` created
+    let empty_set = make_lazer_set("77777777-6666-5555-4444-333333333333", -1, vec![]);
+    let empty_target = out_dir.join("should_not_exist.osz");
+    let empty_err =
+        export_lazer_beatmapset_osz_to_path(&lazer_config, &empty_set, &empty_target).unwrap_err();
+    assert!(
+        matches!(empty_err, OsuDbError::EmptyArchive { .. }),
+        "Expected EmptyArchive error, got: {empty_err:?}"
     );
     assert!(
         !empty_target.exists(),

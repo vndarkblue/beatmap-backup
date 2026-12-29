@@ -7,9 +7,9 @@ use bb_core::dependency::OrphanedReplayEntry;
 use bb_core::models::backup::DependencyPinReason;
 use bb_core::models::restore::{InspectProgressPayload, OrphanedReplayDetail};
 use bb_fs::path_guards::resolve_safe_child_path;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) fn emit_progress(
     on_progress: &mut Option<&mut dyn FnMut(InspectProgressPayload)>,
@@ -42,8 +42,13 @@ pub(super) fn scan_installed_stable(
         "Reading osu!.db...".to_string(),
     );
 
-    let osu_not_running =
-        bb_fs::process::is_osu_process_running(Some(target_path)).is_ok_and(|s| !s.running);
+    let stable_dir = Some(target_path).filter(|p| !p.as_os_str().is_empty());
+    let osu_not_running = bb_fs::ensure_osu_client_not_running(
+        bb_core::models::backup::ClientSourceType::Stable,
+        stable_dir,
+        None,
+    )
+    .is_ok();
     let osu_db = target_path.join("osu!.db");
     if osu_not_running && osu_db.is_file() {
         if let Ok(db) = read_stable_db(&osu_db, true) {
@@ -128,8 +133,13 @@ pub(super) fn scan_installed_lazer(
 
     let lazer_root = resolve_lazer_storage_dir(target_path);
     let realm_file = lazer_root.join("client.realm");
-    let osu_not_running =
-        bb_fs::process::is_osu_process_running(Some(target_path)).is_ok_and(|s| !s.running);
+    let lazer_dir = Some(target_path).filter(|p| !p.as_os_str().is_empty());
+    let osu_not_running = bb_fs::ensure_osu_client_not_running(
+        bb_core::models::backup::ClientSourceType::Lazer,
+        None,
+        lazer_dir,
+    )
+    .is_ok();
     if osu_not_running && realm_file.is_file() {
         if let Ok(sets) = SidecarRealmReader::new(&realm_file).read_beatmapsets() {
             for set in sets {
@@ -163,11 +173,51 @@ pub(super) fn scan_installed_lazer(
     );
 }
 
+pub(super) fn resolve_bundled_osz_path(
+    structured_bundle: bool,
+    bundle_dir: &Path,
+    rel_osz: &str,
+) -> Option<PathBuf> {
+    if !structured_bundle {
+        return None;
+    }
+    resolve_safe_child_path(bundle_dir, rel_osz)
+        .ok()
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            resolve_safe_child_path(&bundle_dir.join("beatmaps"), rel_osz)
+                .ok()
+                .filter(|p| p.is_file())
+        })
+}
+
 pub(super) fn has_bundled_osz(structured_bundle: bool, bundle_dir: &Path, rel_osz: &str) -> bool {
-    structured_bundle
-        && (resolve_safe_child_path(bundle_dir, rel_osz).is_ok_and(|p| p.is_file())
-            || resolve_safe_child_path(&bundle_dir.join("beatmaps"), rel_osz)
-                .is_ok_and(|p| p.is_file()))
+    resolve_bundled_osz_path(structured_bundle, bundle_dir, rel_osz).is_some()
+}
+
+enum BundledOszMd5s<'a> {
+    NotBundled,
+    DummyNonZip,
+    ZipMd5s(&'a HashSet<String>),
+}
+
+fn load_bundled_osz_md5s<'a>(
+    cache: &'a mut HashMap<String, Option<HashSet<String>>>,
+    structured_bundle: bool,
+    bundle_dir: &Path,
+    rel_osz: &str,
+) -> BundledOszMd5s<'a> {
+    let Some(osz_path) = resolve_bundled_osz_path(structured_bundle, bundle_dir, rel_osz) else {
+        return BundledOszMd5s::NotBundled;
+    };
+    if !cache.contains_key(rel_osz) {
+        let parsed = crate::osz_metadata::collect_osz_osu_md5s(&osz_path).ok();
+        cache.insert(rel_osz.to_string(), parsed);
+    }
+    match cache.get(rel_osz).and_then(Option::as_ref) {
+        Some(md5s) => BundledOszMd5s::ZipMd5s(md5s),
+        None => BundledOszMd5s::DummyNonZip,
+    }
 }
 
 pub(super) fn build_post_step1_md5s(
@@ -177,33 +227,92 @@ pub(super) fn build_post_step1_md5s(
     bundle_dir: &Path,
 ) -> HashSet<String> {
     let mut post_step1_md5s = target_installed_md5s.clone();
-    for set in &manifest.sets {
-        let local_osz = set
-            .bundled_osz_file
-            .as_deref()
-            .is_some_and(|rel| has_bundled_osz(structured_bundle, bundle_dir, rel));
-        if local_osz || set.id > 0 {
-            for bm in &set.beatmaps {
-                if !bm.md5.is_empty() {
-                    post_step1_md5s.insert(bm.md5.to_ascii_lowercase());
-                }
+
+    let mut non_online_md5s = HashSet::new();
+    let mut unbundled_non_online_md5s = HashSet::new();
+    for pin in &manifest.pinned_dependencies {
+        if pin.reason != DependencyPinReason::CleanOnline && !pin.beatmap_md5.is_empty() {
+            let md5_lower = pin.beatmap_md5.to_ascii_lowercase();
+            non_online_md5s.insert(md5_lower.clone());
+            if pin.bundled_osz_file.is_none() {
+                unbundled_non_online_md5s.insert(md5_lower);
             }
         }
     }
-    for pin in &manifest.pinned_dependencies {
-        let local_osz = pin
+
+    let mut osz_md5_cache: HashMap<String, Option<HashSet<String>>> = HashMap::new();
+
+    for set in &manifest.sets {
+        let bundled = set
             .bundled_osz_file
             .as_deref()
-            .is_some_and(|rel| has_bundled_osz(structured_bundle, bundle_dir, rel));
-        if (local_osz
-            || (pin.reason == DependencyPinReason::CleanOnline
-                && pin.beatmap_set_id > 0
-                && manifest.sets.iter().any(|s| s.id == pin.beatmap_set_id)))
-            && !pin.beatmap_md5.is_empty()
-        {
-            post_step1_md5s.insert(pin.beatmap_md5.to_ascii_lowercase());
+            .map_or(BundledOszMd5s::NotBundled, |rel| {
+                load_bundled_osz_md5s(&mut osz_md5_cache, structured_bundle, bundle_dir, rel)
+            });
+        match bundled {
+            BundledOszMd5s::ZipMd5s(real_md5s) => {
+                for md5 in real_md5s {
+                    post_step1_md5s.insert(md5.to_ascii_lowercase());
+                }
+            }
+            BundledOszMd5s::DummyNonZip => {
+                for bm in &set.beatmaps {
+                    if !bm.md5.is_empty() {
+                        let md5_lower = bm.md5.to_ascii_lowercase();
+                        if !unbundled_non_online_md5s.contains(&md5_lower) {
+                            post_step1_md5s.insert(md5_lower);
+                        }
+                    }
+                }
+            }
+            BundledOszMd5s::NotBundled if set.id > 0 => {
+                for bm in &set.beatmaps {
+                    if !bm.md5.is_empty() {
+                        let md5_lower = bm.md5.to_ascii_lowercase();
+                        if !non_online_md5s.contains(&md5_lower) {
+                            post_step1_md5s.insert(md5_lower);
+                        }
+                    }
+                }
+            }
+            BundledOszMd5s::NotBundled => {}
         }
     }
+
+    for pin in &manifest.pinned_dependencies {
+        if pin.beatmap_md5.is_empty() {
+            continue;
+        }
+        let md5_lower = pin.beatmap_md5.to_ascii_lowercase();
+        let bundled = pin
+            .bundled_osz_file
+            .as_deref()
+            .map_or(BundledOszMd5s::NotBundled, |rel| {
+                load_bundled_osz_md5s(&mut osz_md5_cache, structured_bundle, bundle_dir, rel)
+            });
+        match pin.reason {
+            DependencyPinReason::CleanOnline => {
+                let covered_online = pin.beatmap_set_id > 0
+                    && manifest.sets.iter().any(|s| s.id == pin.beatmap_set_id);
+                if !matches!(bundled, BundledOszMd5s::NotBundled) || covered_online {
+                    post_step1_md5s.insert(md5_lower);
+                }
+            }
+            DependencyPinReason::TrainerDiff
+            | DependencyPinReason::LocallyEdited
+            | DependencyPinReason::OutdatedOnline => match bundled {
+                BundledOszMd5s::ZipMd5s(real_md5s) if real_md5s.contains(&md5_lower) => {
+                    post_step1_md5s.insert(md5_lower);
+                }
+                BundledOszMd5s::DummyNonZip => {
+                    post_step1_md5s.insert(md5_lower);
+                }
+                _ => {}
+            },
+            DependencyPinReason::OrphanedLocal => {}
+        }
+    }
+
     post_step1_md5s
 }
 

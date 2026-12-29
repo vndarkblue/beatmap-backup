@@ -68,21 +68,20 @@ fn create_unique_temp_archive(
 }
 
 #[allow(clippy::too_many_lines)]
-fn open_skin_entry_no_follow(skin_folder: &Path, abs_path: &Path) -> Result<File, FsError> {
+fn open_entry_no_follow(root_dir: &Path, abs_path: &Path) -> Result<File, FsError> {
     let rel = abs_path
-        .strip_prefix(skin_folder)
+        .strip_prefix(root_dir)
         .map_err(|_| FsError::PathGuard(PathGuardError::PathTraversalAttempt))?;
 
-    let root_meta =
-        fs::symlink_metadata(skin_folder).map_err(|e| FsError::UnreadableSourceAsset {
-            path: skin_folder.to_path_buf(),
-            reason: e.to_string(),
-        })?;
+    let root_meta = fs::symlink_metadata(root_dir).map_err(|e| FsError::UnreadableSourceAsset {
+        path: root_dir.to_path_buf(),
+        reason: e.to_string(),
+    })?;
     if is_meta_symlink_or_reparse(&root_meta) {
-        return Err(FsError::SymlinkRejected(skin_folder.to_path_buf()));
+        return Err(FsError::SymlinkRejected(root_dir.to_path_buf()));
     }
 
-    let mut cur = skin_folder.to_path_buf();
+    let mut cur = root_dir.to_path_buf();
     let components: Vec<_> = rel.components().collect();
     if components.is_empty() {
         return Err(FsError::UnreadableSourceAsset {
@@ -204,133 +203,10 @@ pub struct PackagedSkinStats {
     pub archive_bytes: u64,
 }
 
-/// Recursively collects all files inside `dir`, relative to `root`.
-fn collect_files_recursive(
+fn collect_files_strict(
     dir: &Path,
     root: &Path,
-    collected: &mut Vec<(PathBuf, String)>,
-) -> std::io::Result<()> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
-
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            collect_files_recursive(&path, root, collected)?;
-        } else if path.is_file() {
-            if let Ok(rel) = path.strip_prefix(root) {
-                let rel_str = rel.to_string_lossy().replace('\\', "/");
-                collected.push((path, rel_str));
-            }
-        }
-    }
-
-    Ok(())
-}
-
-/// Packages an entire directory into a compressed `.zip` archive.
-///
-/// Uses an atomic write workflow: writes to a temporary sibling file and renames it upon completion.
-///
-/// # Errors
-/// Returns `FsError` if reading, compressing, or atomic renaming fails.
-pub fn package_folder_to_archive(source_dir: &Path, archive_dest: &Path) -> Result<(), FsError> {
-    if !source_dir.is_dir() {
-        return Err(FsError::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("Source directory does not exist: {}", source_dir.display()),
-        )));
-    }
-
-    let parent_dir = archive_dest.parent().unwrap_or_else(|| Path::new("."));
-    if !parent_dir.exists() {
-        fs::create_dir_all(parent_dir).map_err(|source| FsError::DestinationIo {
-            path: parent_dir.to_path_buf(),
-            source,
-        })?;
-    }
-
-    let file_stem = archive_dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("archive");
-
-    let random_id = format!(
-        "{:x}{:x}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    );
-    let temp_path = parent_dir.join(format!("{file_stem}.{random_id}.tmp"));
-
-    let package_res = (|| -> Result<(), FsError> {
-        let mut files = Vec::new();
-        collect_files_recursive(source_dir, source_dir, &mut files)?;
-        files.sort_by(|a, b| a.1.cmp(&b.1));
-
-        {
-            let temp_file = File::create(&temp_path).map_err(|source| FsError::DestinationIo {
-                path: temp_path.clone(),
-                source,
-            })?;
-            let buf_writer = BufWriter::new(temp_file);
-            let mut zip = ZipWriter::new(buf_writer);
-            let options =
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-            let mut read_buf = Vec::new();
-            for (abs_path, rel_name) in files {
-                let mut f = File::open(&abs_path).map_err(|e| FsError::UnreadableSourceAsset {
-                    path: abs_path.clone(),
-                    reason: e.to_string(),
-                })?;
-                read_buf.clear();
-                f.read_to_end(&mut read_buf)
-                    .map_err(|e| FsError::UnreadableSourceAsset {
-                        path: abs_path.clone(),
-                        reason: e.to_string(),
-                    })?;
-                zip.start_file(&rel_name, options)
-                    .map_err(|e| FsError::DestinationIo {
-                        path: temp_path.clone(),
-                        source: std::io::Error::other(e.to_string()),
-                    })?;
-                zip.write_all(&read_buf)
-                    .map_err(|source| FsError::DestinationIo {
-                        path: temp_path.clone(),
-                        source,
-                    })?;
-            }
-
-            let mut writer = zip.finish().map_err(|e| FsError::DestinationIo {
-                path: temp_path.clone(),
-                source: std::io::Error::other(e.to_string()),
-            })?;
-            writer.flush().map_err(|source| FsError::DestinationIo {
-                path: temp_path.clone(),
-                source,
-            })?;
-        } // Handles flushed and closed
-
-        atomic_rename_file(&temp_path, archive_dest).map_err(|e| FsError::DestinationIo {
-            path: archive_dest.to_path_buf(),
-            source: std::io::Error::other(e.to_string()),
-        })
-    })();
-
-    if package_res.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-
-    package_res
-}
-
-fn collect_skin_files_strict(
-    dir: &Path,
-    root: &Path,
+    skip_os_junk: bool,
     collected: &mut Vec<(PathBuf, String)>,
 ) -> Result<(), FsError> {
     let entries = fs::read_dir(dir).map_err(|e| FsError::UnreadableSourceAsset {
@@ -359,14 +235,14 @@ fn collect_skin_files_strict(
                 reason: e.to_string(),
             })?;
         if ft.is_dir() {
-            collect_skin_files_strict(&path, root, collected)?;
+            collect_files_strict(&path, root, skip_os_junk, collected)?;
         } else if ft.is_file() {
             let Ok(rel) = path.strip_prefix(root) else {
                 continue;
             };
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             validate_archive_entry_rel_path(&rel_str)?;
-            if !crate::skins::is_os_junk_entry(&rel_str) {
+            if !skip_os_junk || !crate::skins::is_os_junk_entry(&rel_str) {
                 collected.push((path, rel_str));
             }
         }
@@ -374,77 +250,53 @@ fn collect_skin_files_strict(
     Ok(())
 }
 
-/// Packages a skin directory into a standard osu! `.osk` skin archive.
-///
-/// # Errors
-/// Returns `FsError` if packaging fails (`DestinationIo` for Tier-1, `EmptyArchive`/`SymlinkRejected`/`UnreadableSourceAsset` for Tier-2).
 #[allow(clippy::too_many_lines)]
-pub fn package_skin_osk(skin_folder: &Path, osk_dest: &Path) -> Result<PackagedSkinStats, FsError> {
-    #[cfg(test)]
-    {
-        package_skin_osk_inner(skin_folder, osk_dest, &mut |_| {}, &mut |_| {})
-    }
-    #[cfg(not(test))]
-    {
-        package_skin_osk_inner(skin_folder, osk_dest)
-    }
-}
-
-#[allow(clippy::too_many_lines)]
-fn package_skin_osk_inner(
-    skin_folder: &Path,
-    osk_dest: &Path,
+fn package_folder_strict(
+    source_dir: &Path,
+    archive_dest: &Path,
+    reject_empty: bool,
+    skip_os_junk: bool,
     #[cfg(test)] before_open: &mut dyn FnMut(&Path),
     #[cfg(test)] before_read: &mut dyn FnMut(&Path),
 ) -> Result<PackagedSkinStats, FsError> {
-    if !skin_folder.exists() {
-        return Err(FsError::UnreadableSourceAsset {
-            path: skin_folder.to_path_buf(),
-            reason: "Skin directory does not exist".to_string(),
-        });
-    }
-    let meta = fs::symlink_metadata(skin_folder).map_err(|e| FsError::UnreadableSourceAsset {
-        path: skin_folder.to_path_buf(),
+    let meta = fs::symlink_metadata(source_dir).map_err(|e| FsError::UnreadableSourceAsset {
+        path: source_dir.to_path_buf(),
         reason: e.to_string(),
     })?;
-    #[cfg(windows)]
-    let is_link = {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_type().is_symlink() || (meta.file_attributes() & 0x0400) != 0
-    };
-    #[cfg(not(windows))]
-    let is_link = meta.file_type().is_symlink();
-    if is_link {
-        return Err(FsError::SymlinkRejected(skin_folder.to_path_buf()));
+    if is_meta_symlink_or_reparse(&meta) {
+        return Err(FsError::SymlinkRejected(source_dir.to_path_buf()));
     }
     if !meta.is_dir() {
         return Err(FsError::UnreadableSourceAsset {
-            path: skin_folder.to_path_buf(),
-            reason: "Skin path is not a directory".to_string(),
+            path: source_dir.to_path_buf(),
+            reason: "Source path is not a directory".to_string(),
         });
     }
 
     let mut files = Vec::new();
-    collect_skin_files_strict(skin_folder, skin_folder, &mut files)?;
-    if files.is_empty() {
+    collect_files_strict(source_dir, source_dir, skip_os_junk, &mut files)?;
+    if reject_empty && files.is_empty() {
         return Err(FsError::EmptyArchive {
-            context: skin_folder.display().to_string(),
+            context: source_dir.display().to_string(),
         });
     }
     files.sort_by(|a, b| a.1.cmp(&b.1));
 
-    let parent_dir = osk_dest.parent().unwrap_or_else(|| Path::new("."));
-    if !parent_dir.as_os_str().is_empty() {
+    let parent_dir = archive_dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent_dir.exists() {
         fs::create_dir_all(parent_dir).map_err(|e| FsError::DestinationIo {
             path: parent_dir.to_path_buf(),
             source: e,
         })?;
     }
 
-    let file_stem = osk_dest
+    let file_stem = archive_dest
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("skin");
+        .unwrap_or("archive");
     let (temp_path, temp_file) = create_unique_temp_archive(parent_dir, file_stem)?;
 
     let res = (|| -> Result<PackagedSkinStats, FsError> {
@@ -455,32 +307,38 @@ fn package_skin_osk_inner(
             let mut zip = ZipWriter::new(BufWriter::new(temp_file));
             let options =
                 SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-            let mut read_buf = Vec::new();
+            let mut copy_buf = vec![0u8; 65_536];
 
             for (abs_path, rel_name) in files {
-                read_buf.clear();
                 #[cfg(test)]
                 before_open(&abs_path);
-                let mut f = open_skin_entry_no_follow(skin_folder, &abs_path)?;
+                let mut f = open_entry_no_follow(source_dir, &abs_path)?;
                 #[cfg(test)]
                 before_read(&abs_path);
-                f.read_to_end(&mut read_buf)
-                    .map_err(|e| FsError::UnreadableSourceAsset {
-                        path: abs_path.clone(),
-                        reason: e.to_string(),
-                    })?;
-                uncompressed_bytes = uncompressed_bytes.saturating_add(read_buf.len() as u64);
 
                 zip.start_file(&rel_name, options)
                     .map_err(|e| FsError::DestinationIo {
                         path: temp_path.clone(),
                         source: std::io::Error::other(e.to_string()),
                     })?;
-                zip.write_all(&read_buf)
-                    .map_err(|e| FsError::DestinationIo {
-                        path: temp_path.clone(),
-                        source: e,
-                    })?;
+
+                loop {
+                    let n = f
+                        .read(&mut copy_buf)
+                        .map_err(|e| FsError::UnreadableSourceAsset {
+                            path: abs_path.clone(),
+                            reason: e.to_string(),
+                        })?;
+                    if n == 0 {
+                        break;
+                    }
+                    uncompressed_bytes = uncompressed_bytes.saturating_add(n as u64);
+                    zip.write_all(&copy_buf[..n])
+                        .map_err(|e| FsError::DestinationIo {
+                            path: temp_path.clone(),
+                            source: e,
+                        })?;
+                }
             }
 
             let mut writer = zip.finish().map_err(|e| FsError::DestinationIo {
@@ -493,13 +351,13 @@ fn package_skin_osk_inner(
             })?;
         }
 
-        atomic_rename_file(&temp_path, osk_dest).map_err(|e| FsError::DestinationIo {
-            path: osk_dest.to_path_buf(),
+        atomic_rename_file(&temp_path, archive_dest).map_err(|e| FsError::DestinationIo {
+            path: archive_dest.to_path_buf(),
             source: std::io::Error::other(e.to_string()),
         })?;
-        let archive_bytes = fs::metadata(osk_dest)
+        let archive_bytes = fs::metadata(archive_dest)
             .map_err(|e| FsError::DestinationIo {
-                path: osk_dest.to_path_buf(),
+                path: archive_dest.to_path_buf(),
                 source: e,
             })?
             .len();
@@ -518,12 +376,83 @@ fn package_skin_osk_inner(
     res
 }
 
-/// Packages a beatmap directory into a standard osu! `.osz` archive.
+/// Packages an entire directory into a compressed `.zip` archive.
+///
+/// Uses an atomic write workflow with symlink/reparse-point and TOCTOU defenses:
+/// writes to a temporary sibling file and renames it upon completion.
 ///
 /// # Errors
-/// Returns `FsError` if packaging fails.
+/// Returns `FsError` if reading, compressing, symlink validation, or atomic renaming fails.
+pub fn package_folder_to_archive(source_dir: &Path, archive_dest: &Path) -> Result<(), FsError> {
+    #[cfg(test)]
+    {
+        package_folder_strict(
+            source_dir,
+            archive_dest,
+            false,
+            false,
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .map(|_| ())
+    }
+    #[cfg(not(test))]
+    {
+        package_folder_strict(source_dir, archive_dest, false, false).map(|_| ())
+    }
+}
+
+/// Packages a skin directory into a standard osu! `.osk` skin archive.
+///
+/// # Errors
+/// Returns `FsError` if packaging fails (`DestinationIo` for Tier-1, `EmptyArchive`/`SymlinkRejected`/`UnreadableSourceAsset` for Tier-2).
+pub fn package_skin_osk(skin_folder: &Path, osk_dest: &Path) -> Result<PackagedSkinStats, FsError> {
+    #[cfg(test)]
+    {
+        package_skin_osk_inner(skin_folder, osk_dest, &mut |_| {}, &mut |_| {})
+    }
+    #[cfg(not(test))]
+    {
+        package_folder_strict(skin_folder, osk_dest, true, true)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn package_skin_osk_inner(
+    skin_folder: &Path,
+    osk_dest: &Path,
+    before_open: &mut dyn FnMut(&Path),
+    before_read: &mut dyn FnMut(&Path),
+) -> Result<PackagedSkinStats, FsError> {
+    package_folder_strict(skin_folder, osk_dest, true, true, before_open, before_read)
+}
+
+/// Packages a beatmap directory into a standard osu! `.osz` archive.
+///
+/// Rejects empty directories (`FsError::EmptyArchive`), symlinks/NTFS junctions (`FsError::SymlinkRejected`),
+/// and TOCTOU swaps during packaging.
+///
+/// # Errors
+/// Returns `FsError` if packaging fails (`DestinationIo` for Tier-1, `EmptyArchive`/`SymlinkRejected`/`UnreadableSourceAsset` for Tier-2).
 pub fn package_beatmap_osz(set_folder: &Path, osz_dest: &Path) -> Result<(), FsError> {
-    package_folder_to_archive(set_folder, osz_dest)
+    #[cfg(test)]
+    {
+        package_beatmap_osz_inner(set_folder, osz_dest, &mut |_| {}, &mut |_| {})
+    }
+    #[cfg(not(test))]
+    {
+        package_folder_strict(set_folder, osz_dest, true, false).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn package_beatmap_osz_inner(
+    set_folder: &Path,
+    osz_dest: &Path,
+    before_open: &mut dyn FnMut(&Path),
+    before_read: &mut dyn FnMut(&Path),
+) -> Result<(), FsError> {
+    package_folder_strict(set_folder, osz_dest, true, false, before_open, before_read).map(|_| ())
 }
 
 /// Extracts a `.zip` archive into `dest_dir` with Zip-Slip path traversal defense.

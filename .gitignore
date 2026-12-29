@@ -93,6 +93,7 @@ scratch/
 .codegraph/
 AGENTS.md
 specs/
+.github/ISSUE_TEMPLATE/
 
 # ==============================================================================
 # IDE / Editors

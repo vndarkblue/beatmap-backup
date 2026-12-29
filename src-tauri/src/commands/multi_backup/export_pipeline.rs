@@ -1,9 +1,9 @@
 use super::export_steps::{
     export_beatmaps_step, export_collections_step, export_scores_and_replays_step,
-    export_skins_step, MultiBackupContext,
+    export_skins_step, LazerRunCache, MultiBackupContext,
 };
 use crate::commands::database::dirty_tracker::is_client_source_dirty;
-use crate::commands::database::sync_lazer::sync_lazer_into_connection;
+use crate::commands::database::sync_lazer::sync_lazer_into_connection_with_data;
 use crate::commands::database::sync_stable::sync_stable_into_connection;
 use crate::error::IntoIpcError;
 use crate::events::{MultiBackupProgressEvent, MultiBackupProgressPayload};
@@ -18,11 +18,12 @@ use bb_core::models::settings::AppSettings;
 use bb_fs::atomic::atomic_write_file;
 use bb_fs::process::ensure_osu_client_not_running;
 use bb_fs::{BundlePathAllocator, StagingBundleGuard};
-use bb_osu_db::lazer_realm::resolve_lazer_storage_dir;
+use bb_osu_db::lazer_realm::{resolve_lazer_storage_dir, LazerData};
 use bb_osu_db::LazerDatabaseReader;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tauri::State;
 use tauri_specta::Event;
 
@@ -58,7 +59,9 @@ fn validate_required_sources(
                 "osu!lazer directory is not configured".to_string(),
             ));
         };
-        let realm_path = resolve_lazer_storage_dir(Path::new(lazer_dir)).join("client.realm");
+        let resolved_lazer = resolve_lazer_storage_dir(Path::new(lazer_dir));
+        let realm_path = bb_fs::resolve_case_insensitive_child(&resolved_lazer, "client.realm")
+            .map_err(|e| e.into_ipc_error())?;
         if !realm_path.is_file() {
             return Err(IpcError::new(
                 ErrorCode::FileNotFound,
@@ -72,11 +75,36 @@ fn validate_required_sources(
     Ok(())
 }
 
-fn maybe_auto_sync_sources(
+fn seed_lazer_cache_from_data(
+    lazer_cache: &mut LazerRunCache,
+    resolved_lazer: std::path::PathBuf,
+    lazer_data: LazerData,
+) {
+    lazer_cache.resolved_dir = Some(resolved_lazer);
+    lazer_cache.beatmap_sets = Some(Arc::new(
+        lazer_data
+            .beatmap_sets
+            .into_iter()
+            .map(|s| (s.id.clone(), s))
+            .collect(),
+    ));
+    lazer_cache.skins = Some(lazer_data.skins);
+    lazer_cache.scores = Some(lazer_data.scores);
+}
+
+type LazerSyncFn<'a> = dyn FnMut(
+        &mut rusqlite::Connection,
+        &Path,
+    ) -> Result<(bb_core::models::beatmap::SyncSummary, LazerData), IpcError>
+    + 'a;
+
+fn maybe_auto_sync_sources_inner(
     conn: &mut rusqlite::Connection,
     settings: &AppSettings,
     source_client: ClientSourceType,
     cancel_flag: &AtomicBool,
+    lazer_cache: &mut LazerRunCache,
+    lazer_sync_fn: &mut LazerSyncFn<'_>,
     on_progress: &mut dyn FnMut(MultiBackupProgressPayload),
 ) -> Result<Vec<ClientSourceType>, IpcError> {
     let mut synced = Vec::new();
@@ -84,9 +112,9 @@ fn maybe_auto_sync_sources(
     if source_client == ClientSourceType::Stable || source_client == ClientSourceType::Hybrid {
         if let Some(ref stable_dir) = settings.osu_stable_dir {
             let root = Path::new(stable_dir);
-            if root.join("osu!.db").is_file()
-                && is_client_source_dirty(conn, ClientSourceType::Stable, settings)
-            {
+            let osu_db_exists =
+                bb_fs::resolve_case_insensitive_child(root, "osu!.db").is_ok_and(|p| p.is_file());
+            if osu_db_exists && is_client_source_dirty(conn, ClientSourceType::Stable, settings) {
                 check_cancelled(cancel_flag)?;
                 on_progress(MultiBackupProgressPayload {
                     stage: "sync".to_string(),
@@ -113,8 +141,11 @@ fn maybe_auto_sync_sources(
     if source_client == ClientSourceType::Lazer || source_client == ClientSourceType::Hybrid {
         if let Some(ref lazer_dir) = settings.osu_lazer_dir {
             let root = Path::new(lazer_dir);
-            let realm = resolve_lazer_storage_dir(root).join("client.realm");
-            if realm.is_file() && is_client_source_dirty(conn, ClientSourceType::Lazer, settings) {
+            let resolved_lazer = resolve_lazer_storage_dir(root);
+            let realm_exists =
+                bb_fs::resolve_case_insensitive_child(&resolved_lazer, "client.realm")
+                    .is_ok_and(|p| p.is_file());
+            if realm_exists && is_client_source_dirty(conn, ClientSourceType::Lazer, settings) {
                 check_cancelled(cancel_flag)?;
                 on_progress(MultiBackupProgressPayload {
                     stage: "sync".to_string(),
@@ -124,7 +155,8 @@ fn maybe_auto_sync_sources(
                     bytes_written: 0,
                 });
                 check_cancelled(cancel_flag)?;
-                sync_lazer_into_connection(conn, root)?;
+                let (_summary, lazer_data) = lazer_sync_fn(conn, root)?;
+                seed_lazer_cache_from_data(lazer_cache, resolved_lazer, lazer_data);
                 synced.push(ClientSourceType::Lazer);
                 on_progress(MultiBackupProgressPayload {
                     stage: "sync".to_string(),
@@ -139,6 +171,25 @@ fn maybe_auto_sync_sources(
     }
 
     Ok(synced)
+}
+
+fn maybe_auto_sync_sources(
+    conn: &mut rusqlite::Connection,
+    settings: &AppSettings,
+    source_client: ClientSourceType,
+    cancel_flag: &AtomicBool,
+    lazer_cache: &mut LazerRunCache,
+    on_progress: &mut dyn FnMut(MultiBackupProgressPayload),
+) -> Result<Vec<ClientSourceType>, IpcError> {
+    maybe_auto_sync_sources_inner(
+        conn,
+        settings,
+        source_client,
+        cancel_flag,
+        lazer_cache,
+        &mut sync_lazer_into_connection_with_data,
+        on_progress,
+    )
 }
 
 fn build_manifest_and_summary(
@@ -248,6 +299,7 @@ pub fn execute_unified_backup_with_lazer_reader(
     }
 
     // 4. Dirty check & automatic pre-backup SQLite refresh (FR-05)
+    let mut lazer_cache = LazerRunCache::default();
     let auto_synced_sources = if lazer_reader_override.is_some() {
         Vec::new()
     } else {
@@ -256,6 +308,7 @@ pub fn execute_unified_backup_with_lazer_reader(
             settings,
             request.source_client,
             cancel_flag,
+            &mut lazer_cache,
             on_progress,
         )?
     };
@@ -279,6 +332,7 @@ pub fn execute_unified_backup_with_lazer_reader(
                     on_progress,
                     lazer_reader_override,
                     process_guard_fn,
+                    lazer_cache,
                     warnings: Vec::new(),
                     total_archive_bytes: 0,
                     manifest_sets: Vec::new(),
@@ -346,6 +400,7 @@ pub fn execute_unified_backup_with_lazer_reader(
                     on_progress,
                     lazer_reader_override,
                     process_guard_fn,
+                    lazer_cache,
                     warnings: Vec::new(),
                     total_archive_bytes: 0,
                     manifest_sets: Vec::new(),
@@ -456,4 +511,143 @@ pub async fn run_unified_backup(
     })
     .await
     .map_err(|e| IpcError::new(ErrorCode::InternalError, e.to_string()))?
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::commands::database::sync_lazer::sync_lazer_with_reader;
+    use bb_core::status::BeatmapStatus;
+    use bb_osu_db::lazer_realm::{
+        LazerBeatmap, LazerBeatmapSet, LazerCollection, LazerNamedFile, LazerScore, LazerSkin,
+    };
+    use bb_osu_db::OsuDbError;
+    use bb_sqlite::init_database;
+
+    struct StaticLazerReader(LazerData);
+    impl LazerDatabaseReader for StaticLazerReader {
+        fn read_all(&self) -> Result<LazerData, OsuDbError> {
+            Ok(self.0.clone())
+        }
+        fn read_beatmapsets(&self) -> Result<Vec<LazerBeatmapSet>, OsuDbError> {
+            Ok(self.0.beatmap_sets.clone())
+        }
+        fn read_collections(&self) -> Result<Vec<LazerCollection>, OsuDbError> {
+            Ok(self.0.collections.clone())
+        }
+        fn read_beatmaps_by_md5s(&self, _: &[&str]) -> Result<Vec<LazerBeatmap>, OsuDbError> {
+            Ok(Vec::new())
+        }
+        fn read_skins(&self) -> Result<Vec<LazerSkin>, OsuDbError> {
+            Ok(self.0.skins.clone())
+        }
+        fn read_scores(&self) -> Result<Vec<LazerScore>, OsuDbError> {
+            Ok(self.0.scores.clone())
+        }
+    }
+
+    #[test]
+    fn f06_auto_sync_seeds_lazer_run_cache_for_downstream_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let lazer = dir.path().join("lazer");
+        std::fs::create_dir_all(&lazer).unwrap();
+        std::fs::write(lazer.join("CLIENT.REALM"), b"realm").unwrap();
+
+        let data = LazerData {
+            beatmap_sets: vec![LazerBeatmapSet {
+                id: "uuid-cache-1".to_string(),
+                online_id: -1,
+                date_added: String::new(),
+                date_submitted: None,
+                date_ranked: None,
+                status: -2,
+                canonical_status: BeatmapStatus::Graveyard,
+                status_label: "Graveyard",
+                delete_pending: false,
+                hash: "uuid-cache-1".to_string(),
+                protected: false,
+                files: vec![LazerNamedFile {
+                    filename: "map.osu".to_string(),
+                    file_hash: "111".to_string(),
+                }],
+                beatmaps: Vec::new(),
+            }],
+            collections: Vec::new(),
+            skins: vec![LazerSkin {
+                id: "skin-1".to_string(),
+                name: "CachedSkin".to_string(),
+                creator: "Mapper".to_string(),
+                instantiation_info: String::new(),
+                hash: "skin-hash".to_string(),
+                protected: false,
+                delete_pending: false,
+                files: vec![LazerNamedFile {
+                    filename: "skin.ini".to_string(),
+                    file_hash: "222".to_string(),
+                }],
+            }],
+            scores: vec![LazerScore {
+                id: "score-1".to_string(),
+                online_id: 0,
+                legacy_online_id: 0,
+                beatmap_md5: "abc".to_string(),
+                beatmap_online_id: 0,
+                beatmap_set_id: 0,
+                beatmap_set_uuid: "uuid-cache-1".to_string(),
+                beatmap_hash: String::new(),
+                ruleset_id: 0,
+                ruleset_short_name: "osu".to_string(),
+                user_name: "p".to_string(),
+                user_online_id: 0,
+                total_score: 100,
+                max_combo: 10,
+                accuracy: 1.0,
+                rank: "X".to_string(),
+                rank_int: 0,
+                date: "2026-01-01T00:00:00Z".to_string(),
+                pp: None,
+                mods_json: "[]".to_string(),
+                hash: "h".to_string(),
+                delete_pending: false,
+                files: Vec::new(),
+            }],
+        };
+
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        init_database(&conn).unwrap();
+        let settings = AppSettings {
+            osu_lazer_dir: Some(lazer.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+
+        let mut cache = LazerRunCache::default();
+        let cancel = AtomicBool::new(false);
+        let reader = StaticLazerReader(data.clone());
+        let mut sync_calls = 0usize;
+        let synced = maybe_auto_sync_sources_inner(
+            &mut conn,
+            &settings,
+            ClientSourceType::Lazer,
+            &cancel,
+            &mut cache,
+            &mut |c, p| {
+                sync_calls += 1;
+                let summary = sync_lazer_with_reader(c, p, &reader)?;
+                Ok((summary, data.clone()))
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(sync_calls, 1);
+        assert_eq!(synced, vec![ClientSourceType::Lazer]);
+        assert!(cache.resolved_dir.is_some());
+        assert!(cache
+            .beatmap_sets
+            .as_ref()
+            .is_some_and(|m| m.contains_key("uuid-cache-1")));
+        assert_eq!(cache.skins.as_ref().map(Vec::len), Some(1));
+        assert_eq!(cache.scores.as_ref().map(Vec::len), Some(1));
+    }
 }

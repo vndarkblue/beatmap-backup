@@ -659,3 +659,230 @@ fn tc16_shell_open_command_supports_windows_linux_and_macos_safely() {
     .unwrap_err();
     assert_eq!(bad_url_err.code, ErrorCode::InvalidUrl);
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn f11_dirty_tracker_catches_secondary_db_same_size_older_mtime_deletion_and_dir_switch() {
+    use std::time::{Duration, SystemTime};
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir_a = temp.path().join("stable_a");
+    let dir_b = temp.path().join("stable_b");
+    fs::create_dir_all(&dir_a).unwrap();
+    fs::create_dir_all(&dir_b).unwrap();
+
+    let osu_db_a = dir_a.join("osu!.db");
+    let coll_db_a = dir_a.join("collection.db");
+    write_minimal_stable_osu_db(&osu_db_a);
+
+    let colls_v1 = StableCollectionDatabase {
+        version: 20_250_108,
+        collections: vec![StableCollection {
+            name: "Alpha".to_string(),
+            beatmap_md5s: vec!["11111111111111111111111111111111".to_string()],
+        }],
+    };
+    let bytes_v1 = serialize_collection_db(&colls_v1).unwrap();
+    fs::write(&coll_db_a, &bytes_v1).unwrap();
+
+    // Set deterministic timestamps where osu!.db is NEWER than collection.db (`mtime_coll < mtime_osu`).
+    let base_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+    let t_osu = base_time + Duration::from_secs(100);
+    let t_coll_1 = base_time + Duration::from_secs(10);
+    let t_coll_2 = base_time + Duration::from_secs(20); // still <= t_osu!
+
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&osu_db_a)
+        .unwrap()
+        .set_modified(t_osu)
+        .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&coll_db_a)
+        .unwrap()
+        .set_modified(t_coll_1)
+        .unwrap();
+
+    let conn = open_test_db(&temp.path().join("dirty_f11.db"));
+    let settings_a = AppSettings {
+        osu_stable_dir: Some(dir_a.to_string_lossy().to_string()),
+        ..AppSettings::default()
+    };
+
+    record_client_sync_fingerprint(&conn, ClientSourceType::Stable, &settings_a).unwrap();
+    assert!(!is_client_source_dirty(
+        &conn,
+        ClientSourceType::Stable,
+        &settings_a
+    ));
+
+    // 1. Secondary DB modified with IDENTICAL byte size AND mtime <= max_mtime (`t_coll_2 < t_osu`)
+    let colls_v2 = StableCollectionDatabase {
+        version: 20_250_108,
+        collections: vec![StableCollection {
+            name: "Brav0".to_string(),
+            beatmap_md5s: vec!["22222222222222222222222222222222".to_string()],
+        }],
+    };
+    let bytes_v2 = serialize_collection_db(&colls_v2).unwrap();
+    assert_eq!(bytes_v1.len(), bytes_v2.len());
+    fs::write(&coll_db_a, &bytes_v2).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&coll_db_a)
+        .unwrap()
+        .set_modified(t_coll_2)
+        .unwrap();
+
+    assert!(
+        is_client_source_dirty(&conn, ClientSourceType::Stable, &settings_a),
+        "Secondary DB mutation with identical size and mtime <= max_mtime must be detected as dirty"
+    );
+
+    // Re-record fingerprint on dir_a
+    record_client_sync_fingerprint(&conn, ClientSourceType::Stable, &settings_a).unwrap();
+    assert!(!is_client_source_dirty(
+        &conn,
+        ClientSourceType::Stable,
+        &settings_a
+    ));
+
+    // 2. Switching directory to dir_b containing identical bytes & identical mtimes must be dirty
+    let osu_db_b = dir_b.join("osu!.db");
+    let coll_db_b = dir_b.join("collection.db");
+    fs::copy(&osu_db_a, &osu_db_b).unwrap();
+    fs::copy(&coll_db_a, &coll_db_b).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&osu_db_b)
+        .unwrap()
+        .set_modified(t_osu)
+        .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&coll_db_b)
+        .unwrap()
+        .set_modified(t_coll_2)
+        .unwrap();
+
+    let settings_b = AppSettings {
+        osu_stable_dir: Some(dir_b.to_string_lossy().to_string()),
+        ..AppSettings::default()
+    };
+    assert!(
+        is_client_source_dirty(&conn, ClientSourceType::Stable, &settings_b),
+        "Switching osu_stable_dir to another folder with identical mtimes/sizes must be dirty"
+    );
+
+    // 3. Deleting collection.db and then deleting ALL DB files must stay dirty
+    fs::remove_file(&coll_db_a).unwrap();
+    assert!(
+        is_client_source_dirty(&conn, ClientSourceType::Stable, &settings_a),
+        "Deleting secondary collection.db must mark source dirty"
+    );
+
+    record_client_sync_fingerprint(&conn, ClientSourceType::Stable, &settings_a).unwrap();
+    fs::remove_file(&osu_db_a).unwrap();
+    assert!(
+        is_client_source_dirty(&conn, ClientSourceType::Stable, &settings_a),
+        "Deleting all watched DB files after sync must mark source dirty"
+    );
+
+    // 4. Lazer directory switch & deleted client.realm checks
+    let lazer_a = temp.path().join("lazer_a");
+    let lazer_b = temp.path().join("lazer_b");
+    fs::create_dir_all(&lazer_a).unwrap();
+    fs::create_dir_all(&lazer_b).unwrap();
+    fs::write(lazer_a.join("client.realm"), b"realm-bytes").unwrap();
+    fs::write(lazer_b.join("client.realm"), b"realm-bytes").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(lazer_a.join("client.realm"))
+        .unwrap()
+        .set_modified(t_osu)
+        .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(lazer_b.join("client.realm"))
+        .unwrap()
+        .set_modified(t_osu)
+        .unwrap();
+
+    let lazer_settings_a = AppSettings {
+        osu_lazer_dir: Some(lazer_a.to_string_lossy().to_string()),
+        ..AppSettings::default()
+    };
+    let lazer_settings_b = AppSettings {
+        osu_lazer_dir: Some(lazer_b.to_string_lossy().to_string()),
+        ..AppSettings::default()
+    };
+
+    record_client_sync_fingerprint(&conn, ClientSourceType::Lazer, &lazer_settings_a).unwrap();
+    assert!(!is_client_source_dirty(
+        &conn,
+        ClientSourceType::Lazer,
+        &lazer_settings_a
+    ));
+    assert!(is_client_source_dirty(
+        &conn,
+        ClientSourceType::Lazer,
+        &lazer_settings_b
+    ));
+
+    fs::remove_file(lazer_a.join("client.realm")).unwrap();
+    assert!(is_client_source_dirty(
+        &conn,
+        ClientSourceType::Lazer,
+        &lazer_settings_a
+    ));
+}
+
+#[test]
+fn f02_sync_lazer_enforces_process_guard() {
+    use bb_osu_db::lazer_realm::{
+        LazerBeatmap, LazerBeatmapSet, LazerCollection, LazerData, LazerDatabaseReader, LazerScore,
+        LazerSkin,
+    };
+    use bb_osu_db::OsuDbError;
+    use beatmap_backup_tauri::commands::database::sync_lazer_with_reader_and_guard;
+
+    struct EmptyLazerReader;
+    impl LazerDatabaseReader for EmptyLazerReader {
+        fn read_all(&self) -> Result<LazerData, OsuDbError> {
+            Ok(LazerData::default())
+        }
+        fn read_beatmapsets(&self) -> Result<Vec<LazerBeatmapSet>, OsuDbError> {
+            Ok(Vec::new())
+        }
+        fn read_collections(&self) -> Result<Vec<LazerCollection>, OsuDbError> {
+            Ok(Vec::new())
+        }
+        fn read_beatmaps_by_md5s(&self, _: &[&str]) -> Result<Vec<LazerBeatmap>, OsuDbError> {
+            Ok(Vec::new())
+        }
+        fn read_skins(&self) -> Result<Vec<LazerSkin>, OsuDbError> {
+            Ok(Vec::new())
+        }
+        fn read_scores(&self) -> Result<Vec<LazerScore>, OsuDbError> {
+            Ok(Vec::new())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut conn = open_test_db(&temp.path().join("sync_lazer_guard.db"));
+
+    let err = sync_lazer_with_reader_and_guard(
+        &mut conn,
+        temp.path(),
+        &EmptyLazerReader,
+        &|kind, _, _| {
+            assert_eq!(kind, ClientSourceType::Lazer);
+            Err(FsError::OsuProcessRunning {
+                process_name: "osu-lazer".to_string(),
+            })
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::OsuProcessRunning);
+}

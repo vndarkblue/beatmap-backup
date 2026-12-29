@@ -13,7 +13,9 @@ use bb_core::models::beatmap::{
 use bb_core::models::settings::AppSettings;
 use bb_core::status::{is_locally_modified_lazer_int, status_from_lazer_int};
 use bb_fs::process::ensure_osu_client_not_running;
-use bb_osu_db::lazer_realm::{resolve_lazer_storage_dir, LazerDatabaseReader, SidecarRealmReader};
+use bb_osu_db::lazer_realm::{
+    resolve_lazer_storage_dir, LazerData, LazerDatabaseReader, SidecarRealmReader,
+};
 use bb_sqlite::{
     replace_scores_by_source, replace_source_collections, set_meta, upsert_beatmapsets,
 };
@@ -22,16 +24,19 @@ use tauri::State;
 
 /// Synchronizes osu!lazer (`client.realm` read-only via sidecar) into `conn`
 /// and records the latest on-disk source fingerprint (`FR-05`).
-/// Caller must ensure osu!lazer is not running.
-#[allow(clippy::too_many_lines)]
+///
+/// # Errors
+/// Returns `IpcError` if osu!lazer is running, `client.realm` is missing, or sync fails.
 pub fn sync_lazer_into_connection(
     conn: &mut rusqlite::Connection,
     dir_path: &Path,
 ) -> Result<SyncSummary, IpcError> {
+    ensure_osu_client_not_running(ClientSourceType::Lazer, None, Some(dir_path))
+        .map_err(|e| e.into_ipc_error())?;
     let resolved_dir = resolve_lazer_storage_dir(dir_path);
     let realm_file = bb_fs::resolve_case_insensitive_child(&resolved_dir, "client.realm")
         .map_err(|e| e.into_ipc_error())?;
-    if !realm_file.exists() {
+    if !realm_file.is_file() {
         return Err(IpcError::new(
             ErrorCode::FileNotFound,
             "client.realm file not found in specified directory",
@@ -39,7 +44,46 @@ pub fn sync_lazer_into_connection(
     }
 
     let reader = SidecarRealmReader::new(&realm_file);
-    sync_lazer_with_reader(conn, dir_path, &reader)
+    let (summary, _) = sync_lazer_with_reader_inner(
+        conn,
+        dir_path,
+        &reader,
+        &ensure_osu_client_not_running,
+        false,
+    )?;
+    Ok(summary)
+}
+
+/// Synchronizes osu!lazer (`client.realm` read-only via sidecar) into `conn` and returns
+/// the raw [`LazerData`] payload so downstream export steps can reuse it without re-spawning the sidecar.
+///
+/// # Errors
+/// Returns `IpcError` if osu!lazer is running, `client.realm` is missing, or sync fails.
+pub fn sync_lazer_into_connection_with_data(
+    conn: &mut rusqlite::Connection,
+    dir_path: &Path,
+) -> Result<(SyncSummary, LazerData), IpcError> {
+    ensure_osu_client_not_running(ClientSourceType::Lazer, None, Some(dir_path))
+        .map_err(|e| e.into_ipc_error())?;
+    let resolved_dir = resolve_lazer_storage_dir(dir_path);
+    let realm_file = bb_fs::resolve_case_insensitive_child(&resolved_dir, "client.realm")
+        .map_err(|e| e.into_ipc_error())?;
+    if !realm_file.is_file() {
+        return Err(IpcError::new(
+            ErrorCode::FileNotFound,
+            "client.realm file not found in specified directory",
+        ));
+    }
+
+    let reader = SidecarRealmReader::new(&realm_file);
+    let (summary, data_opt) = sync_lazer_with_reader_inner(
+        conn,
+        dir_path,
+        &reader,
+        &ensure_osu_client_not_running,
+        true,
+    )?;
+    Ok((summary, data_opt.unwrap_or_default()))
 }
 
 /// Synchronizes osu!lazer data into `conn` via an injected `LazerDatabaseReader` (testability seam).
@@ -66,9 +110,23 @@ pub fn sync_lazer_with_reader_and_guard(
     reader: &dyn LazerDatabaseReader,
     process_guard_fn: &ProcessGuardFn,
 ) -> Result<SyncSummary, IpcError> {
+    let (summary, _) =
+        sync_lazer_with_reader_inner(conn, dir_path, reader, process_guard_fn, false)?;
+    Ok(summary)
+}
+
+#[allow(clippy::too_many_lines)]
+fn sync_lazer_with_reader_inner(
+    conn: &mut rusqlite::Connection,
+    dir_path: &Path,
+    reader: &dyn LazerDatabaseReader,
+    process_guard_fn: &ProcessGuardFn,
+    retain_data: bool,
+) -> Result<(SyncSummary, Option<LazerData>), IpcError> {
     process_guard_fn(ClientSourceType::Lazer, None, Some(dir_path))
         .map_err(|e| e.into_ipc_error())?;
     let lazer_data = reader.read_all().map_err(|e| e.into_ipc_error())?;
+    let retained_data = retain_data.then(|| lazer_data.clone());
     let resolved_dir = resolve_lazer_storage_dir(dir_path);
 
     let mut sets = Vec::new();
@@ -204,13 +262,16 @@ pub fn sync_lazer_with_reader_and_guard(
     };
     record_client_sync_fingerprint(conn, ClientSourceType::Lazer, &fp_settings)?;
 
-    Ok(SyncSummary {
-        sets_inserted: upsert_res.sets_inserted,
-        sets_updated: upsert_res.sets_updated,
-        beatmaps_inserted: upsert_res.beatmaps_inserted,
-        beatmaps_updated: upsert_res.beatmaps_updated,
-        collections_synced,
-    })
+    Ok((
+        SyncSummary {
+            sets_inserted: upsert_res.sets_inserted,
+            sets_updated: upsert_res.sets_updated,
+            beatmaps_inserted: upsert_res.beatmaps_inserted,
+            beatmaps_updated: upsert_res.beatmaps_updated,
+            collections_synced,
+        },
+        retained_data,
+    ))
 }
 
 #[tauri::command]

@@ -57,8 +57,14 @@ pub fn read_stable_scores_db<P: AsRef<Path>>(
 ) -> Result<StableScoresDatabase, OsuDbError> {
     let path = path.as_ref();
     if check_process {
-        let parent = path.parent().unwrap_or(path);
-        bb_fs::ensure_osu_not_running(Some(parent))?;
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        bb_fs::ensure_osu_client_not_running(
+            bb_core::models::backup::ClientSourceType::Stable,
+            parent,
+            None,
+        )?;
     }
 
     let bytes = fs::read(path)?;
@@ -331,8 +337,14 @@ pub fn write_stable_scores_db<P: AsRef<Path>>(
 ) -> Result<(), OsuDbError> {
     let path = path.as_ref();
     if check_process {
-        let parent = path.parent().unwrap_or(path);
-        bb_fs::ensure_osu_not_running(Some(parent))?;
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        bb_fs::ensure_osu_client_not_running(
+            bb_core::models::backup::ClientSourceType::Stable,
+            parent,
+            None,
+        )?;
     }
 
     if path.exists() {

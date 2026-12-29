@@ -19,8 +19,8 @@ use bb_fs::{
     dispatch_lazer_cli_import, is_osu_process_running, stage_lazer_restore, FsError, PathGuardError,
 };
 use bb_osu_db::{
-    compute_osu_md5, inspect_restore_bundle_logic, read_stable_collections, read_stable_scores_db,
-    restore_stable_installation, write_osu_string, OsuDbError,
+    compute_osu_md5, inspect_restore_bundle_logic, read_stable_collections, read_stable_db_header,
+    read_stable_scores_db, restore_stable_installation, write_osu_string, OsuDbError,
 };
 use byteorder::{LittleEndian, WriteBytesExt};
 use std::fs::{self, File};
@@ -281,6 +281,23 @@ fn test_adversarial_restore_stable_process_locking_guard() {
         other => {
             panic!("Expected OsuProcessRunning error while osu!.exe is running, got: {other:?}")
         }
+    }
+
+    // F-02 caller guards on binary DB readers must also reject while osu!.exe is running.
+    for guard_res in [
+        read_stable_db_header(stable_root.join("osu!.db"), true).map(|_| ()),
+        read_stable_collections(stable_root.join("collection.db"), true).map(|_| ()),
+        read_stable_scores_db(stable_root.join("scores.db"), true).map(|_| ()),
+        read_stable_scores_db(Path::new("scores.db"), true).map(|_| ()),
+    ] {
+        assert!(
+            matches!(
+                guard_res,
+                Err(OsuDbError::Fs(FsError::OsuProcessRunning { .. })
+                    | OsuDbError::OsuProcessRunning { .. })
+            ),
+            "Expected OsuProcessRunning from F-02 DB guard caller, got: {guard_res:?}"
+        );
     }
 
     // Terminate mock process

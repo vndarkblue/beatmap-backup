@@ -34,7 +34,7 @@ export const commands = {
 	getCachedSkins: () => typedError<SkinRecord_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("get_cached_skins")),
 	scanSkins: (clientType: ClientSourceType, clientPath: string) => typedError<SkinRecord_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("scan_skins", { clientType, clientPath })),
 	scanScores: (clientType: ClientSourceType, clientPath: string) => typedError<ScoreRecord_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("scan_scores", { clientType, clientPath })),
-	previewScoreBackupScope: (options: ScoreBackupPreviewOptions_Deserialize) => typedError<ScoreBackupPreviewDto, IpcError_Serialize>(__TAURI_INVOKE("preview_score_backup_scope", { options })),
+	previewScoreBackupScope: (options: ScoreBackupPreviewOptions_Deserialize) => typedError<ScoreBackupPreviewDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("preview_score_backup_scope", { options })),
 	runUnifiedBackup: (request: UnifiedBackupRequest_Deserialize) => typedError<UnifiedBackupResult, IpcError_Serialize>(__TAURI_INVOKE("run_unified_backup", { request })),
 	cancelMultiBackup: () => __TAURI_INVOKE<void>("cancel_multi_backup"),
 	inspectRestoreBundle: (bundlePath: string, targetClient: ClientSourceType, targetPath: string) => typedError<RestoreInspectionResult_Serialize, IpcError_Serialize>(__TAURI_INVOKE("inspect_restore_bundle", { bundlePath, targetClient, targetPath })),
@@ -1203,12 +1203,26 @@ export type RestoreStep2Inspection_Serialize = {
 };
 
 /**  Counts and estimated bytes for a score backup preview. */
-export type ScoreBackupPreviewDto = {
+export type ScoreBackupPreviewDto = ScoreBackupPreviewDto_Serialize | ScoreBackupPreviewDto_Deserialize;
+
+/**  Counts and estimated bytes for a score backup preview. */
+export type ScoreBackupPreviewDto_Deserialize = {
 	scoreCount: number,
 	replayCount: number,
 	pinnedBeatmapCount: number,
 	pinnedSetCount: number,
 	pinnedEstimatedBytes: number,
+	pinnedExtraBytes?: number,
+};
+
+/**  Counts and estimated bytes for a score backup preview. */
+export type ScoreBackupPreviewDto_Serialize = {
+	scoreCount: number,
+	replayCount: number,
+	pinnedBeatmapCount: number,
+	pinnedSetCount: number,
+	pinnedEstimatedBytes: number,
+	pinnedExtraBytes: number,
 };
 
 /**  Scope of a score backup preview. */

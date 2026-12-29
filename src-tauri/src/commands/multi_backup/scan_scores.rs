@@ -14,7 +14,7 @@ use bb_osu_db::lazer_realm::{resolve_lazer_storage_dir, LazerScore, SidecarRealm
 use bb_osu_db::scores_db::read_stable_scores_db;
 use bb_osu_db::LazerDatabaseReader;
 use rusqlite::OptionalExtension;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use tauri::State;
 
@@ -178,6 +178,15 @@ pub fn scan_stable_scores_from_disk(
     Ok(records)
 }
 
+fn apply_beatmap_enrichment(record: &mut ScoreRecord, bm_id: i64, set_id: i64) {
+    if bm_id > 0 && record.beatmap_online_id <= 0 {
+        record.beatmap_online_id = i32::try_from(bm_id).unwrap_or(0);
+    }
+    if set_id > 0 && record.beatmap_set_id <= 0 {
+        record.beatmap_set_id = i32::try_from(set_id).unwrap_or(0);
+    }
+}
+
 /// Enriches scanned scores with `(id, beatmapset_id)` from the local `beatmaps` SQLite table.
 ///
 /// # Errors
@@ -189,24 +198,61 @@ pub fn enrich_scores_from_beatmaps_table(
     if records.is_empty() {
         return Ok(());
     }
-    let mut stmt = conn
-        .prepare("SELECT id, beatmapset_id FROM beatmaps WHERE LOWER(md5) = LOWER(?1) LIMIT 1")
-        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
 
-    for record in records {
-        let found: Option<(i64, i64)> = stmt
-            .query_row([&record.beatmap_md5], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()
+    let mut pending_indices: Vec<usize> = if records.len() <= 16 {
+        let mut stmt = conn
+            .prepare("SELECT id, beatmapset_id FROM beatmaps WHERE md5 = ?1 LIMIT 1")
             .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
-        if let Some((bm_id, set_id)) = found {
-            if bm_id > 0 && record.beatmap_online_id <= 0 {
-                record.beatmap_online_id = i32::try_from(bm_id).unwrap_or(0);
-            }
-            if set_id > 0 && record.beatmap_set_id <= 0 {
-                record.beatmap_set_id = i32::try_from(set_id).unwrap_or(0);
+        let mut misses = Vec::new();
+        for (idx, record) in records.iter_mut().enumerate() {
+            let found: Option<(i64, i64)> = stmt
+                .query_row([&record.beatmap_md5], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
+                .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+            if let Some((bm_id, set_id)) = found {
+                apply_beatmap_enrichment(record, bm_id, set_id);
+            } else {
+                misses.push(idx);
             }
         }
+        if misses.is_empty() {
+            return Ok(());
+        }
+        misses
+    } else {
+        (0..records.len()).collect()
+    };
+
+    let mut md5_map: HashMap<String, (i64, i64)> = HashMap::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT md5, id, beatmapset_id FROM beatmaps")
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        for row_res in rows {
+            let (md5, bm_id, set_id) =
+                row_res.map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+            md5_map
+                .entry(md5.to_ascii_lowercase())
+                .or_insert((bm_id, set_id));
+        }
     }
+
+    for idx in pending_indices.drain(..) {
+        let record = &mut records[idx];
+        if let Some(&(bm_id, set_id)) = md5_map.get(&record.beatmap_md5.to_ascii_lowercase()) {
+            apply_beatmap_enrichment(record, bm_id, set_id);
+        }
+    }
+
     Ok(())
 }
 
@@ -439,6 +485,51 @@ pub(super) fn format_replay_export_filename(
     format!("{safe_stem}.osr")
 }
 
+struct PreviewBeatmapsetRow {
+    disk_size_bytes: Option<i64>,
+    folder_name: String,
+    data_source: String,
+    has_local_diff: bool,
+}
+
+fn load_preview_beatmapset_rows(
+    conn: &rusqlite::Connection,
+    set_ids: &[i64],
+) -> Result<HashMap<i64, PreviewBeatmapsetRow>, IpcError> {
+    let mut set_rows = HashMap::with_capacity(set_ids.len());
+    for chunk in set_ids.chunks(900) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT s.id, s.disk_size_bytes, s.folder_name, s.data_source, \
+                    EXISTS(SELECT 1 FROM beatmaps b WHERE b.beatmapset_id = s.id AND b.id <= 0) \
+             FROM beatmapsets s \
+             WHERE s.id IN ({placeholders})"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        let rows_iter = stmt
+            .query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    PreviewBeatmapsetRow {
+                        disk_size_bytes: r.get(1)?,
+                        folder_name: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        data_source: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        has_local_diff: r.get(4)?,
+                    },
+                ))
+            })
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        for row_res in rows_iter {
+            let (id, row_data) =
+                row_res.map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+            set_rows.insert(id, row_data);
+        }
+    }
+    Ok(set_rows)
+}
+
 /// Computes scoped score, replay, and Chốt chặn 1 dependency pin counts and byte estimates.
 ///
 /// # Errors
@@ -486,35 +577,32 @@ pub fn compute_score_backup_preview(
         .filter(|s| !s.trim().is_empty())
         .and_then(|dir| bb_fs::resolve_case_insensitive_child(Path::new(dir), "Songs").ok());
 
-    let mut stmt = conn
-        .prepare("SELECT disk_size_bytes, folder_name, data_source FROM beatmapsets WHERE id = ?1")
-        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+    let unique_set_ids: Vec<i64> = plan
+        .sets_to_package_locally
+        .iter()
+        .map(|s| s.set_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let set_rows = load_preview_beatmapset_rows(conn, &unique_set_ids)?;
 
     let mut pinned_estimated_bytes = 0u64;
+    let mut pinned_extra_bytes = 0u64;
     for local_set in &plan.sets_to_package_locally {
-        let row_opt: Option<(Option<i64>, String, String)> = stmt
-            .query_row([local_set.set_id], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                ))
-            })
-            .optional()
-            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        let row_opt = set_rows.get(&local_set.set_id);
 
-        let bytes = if let Some((disk_size, db_folder, data_source)) = row_opt {
-            if let Some(sz) = disk_size.and_then(|v| u64::try_from(v).ok()) {
+        let bytes = if let Some(row) = row_opt {
+            if let Some(sz) = row.disk_size_bytes.and_then(|v| u64::try_from(v).ok()) {
                 sz
             } else {
-                let folder = if db_folder.trim().is_empty() {
+                let folder = if row.folder_name.trim().is_empty() {
                     local_set.folder_name.as_deref().unwrap_or("")
                 } else {
-                    db_folder.as_str()
+                    row.folder_name.as_str()
                 };
                 let is_stable = local_set.source_client == ClientSourceType::Stable
-                    || data_source == "osu_db"
-                    || data_source == "local_scan";
+                    || row.data_source == "osu_db"
+                    || row.data_source == "local_scan";
                 if is_stable && !folder.trim().is_empty() {
                     stable_songs_root
                         .as_deref()
@@ -543,6 +631,11 @@ pub fn compute_score_backup_preview(
             0
         };
         pinned_estimated_bytes = pinned_estimated_bytes.saturating_add(bytes);
+        let already_counted_in_local_bytes =
+            row_opt.is_some_and(|row| local_set.set_id <= 0 || row.has_local_diff);
+        if !already_counted_in_local_bytes {
+            pinned_extra_bytes = pinned_extra_bytes.saturating_add(bytes);
+        }
     }
 
     Ok(ScoreBackupPreviewDto {
@@ -551,6 +644,7 @@ pub fn compute_score_backup_preview(
         pinned_beatmap_count,
         pinned_set_count,
         pinned_estimated_bytes,
+        pinned_extra_bytes,
     })
 }
 

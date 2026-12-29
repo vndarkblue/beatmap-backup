@@ -17,11 +17,11 @@ use bb_fs::BundleAssetCategory;
 use bb_osu_db::lazer_export::{
     export_lazer_beatmapset_osz_to_path, format_beatmapset_osz_filename,
 };
-use bb_osu_db::lazer_realm::{resolve_lazer_storage_dir, LazerBeatmapSet, SidecarRealmReader};
+use bb_osu_db::lazer_realm::{resolve_lazer_storage_dir, SidecarRealmReader};
 use bb_osu_db::LazerDatabaseReader;
-use rusqlite::OptionalExtension;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
@@ -294,64 +294,95 @@ struct PinSetMetadata {
     data_source: String,
 }
 
-fn load_pin_set_metadata(
-    conn: &rusqlite::Connection,
-    set_id: i64,
-    fallback_row: Option<&bb_sqlite::ReplayDependencyRow>,
-) -> Result<PinSetMetadata, IpcError> {
-    let row_opt: Option<(String, String, String, String, Option<String>, String)> = conn
-        .query_row(
-            "SELECT folder_name, artist, title, creator, lazer_uuid, data_source FROM beatmapsets WHERE id = ?1",
-            [set_id],
-            |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    r.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                ))
-            },
-        )
-        .optional()
-        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+struct DbPinSetRow {
+    folder_name: String,
+    artist: String,
+    title: String,
+    creator: String,
+    lazer_uuid: Option<String>,
+    data_source: String,
+}
 
-    if let Some((folder_name, artist, title, creator, lazer_uuid, data_source)) = row_opt {
-        Ok(PinSetMetadata {
-            folder_name: if folder_name.is_empty() {
+fn load_pin_set_metadata_batch(
+    conn: &rusqlite::Connection,
+    set_ids: &[i64],
+) -> Result<HashMap<i64, DbPinSetRow>, IpcError> {
+    let mut map = HashMap::with_capacity(set_ids.len());
+    for chunk in set_ids.chunks(900) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT id, folder_name, artist, title, creator, lazer_uuid, data_source \
+             FROM beatmapsets WHERE id IN ({placeholders})"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    DbPinSetRow {
+                        folder_name: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        artist: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        title: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        creator: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                        lazer_uuid: r.get::<_, Option<String>>(5)?,
+                        data_source: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                    },
+                ))
+            })
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        for row_res in rows {
+            let (id, row) =
+                row_res.map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+            map.insert(id, row);
+        }
+    }
+    Ok(map)
+}
+
+fn build_pin_set_metadata(
+    db_row: Option<&DbPinSetRow>,
+    fallback_row: Option<&bb_sqlite::ReplayDependencyRow>,
+) -> PinSetMetadata {
+    if let Some(row) = db_row {
+        PinSetMetadata {
+            folder_name: if row.folder_name.is_empty() {
                 fallback_row
                     .and_then(|r| r.set_folder_name.clone())
                     .unwrap_or_default()
             } else {
-                folder_name
+                row.folder_name.clone()
             },
-            artist: if artist.is_empty() {
+            artist: if row.artist.is_empty() {
                 fallback_row
                     .and_then(|r| r.beatmap_artist.clone())
                     .unwrap_or_default()
             } else {
-                artist
+                row.artist.clone()
             },
-            title: if title.is_empty() {
+            title: if row.title.is_empty() {
                 fallback_row
                     .and_then(|r| r.beatmap_title.clone())
                     .unwrap_or_default()
             } else {
-                title
+                row.title.clone()
             },
-            creator: if creator.is_empty() {
+            creator: if row.creator.is_empty() {
                 fallback_row
                     .and_then(|r| r.beatmap_creator.clone())
                     .unwrap_or_default()
             } else {
-                creator
+                row.creator.clone()
             },
-            lazer_uuid: lazer_uuid.or_else(|| fallback_row.and_then(|r| r.lazer_uuid.clone())),
-            data_source,
-        })
+            lazer_uuid: row
+                .lazer_uuid
+                .clone()
+                .or_else(|| fallback_row.and_then(|r| r.lazer_uuid.clone())),
+            data_source: row.data_source.clone(),
+        }
     } else {
-        Ok(PinSetMetadata {
+        PinSetMetadata {
             folder_name: fallback_row
                 .and_then(|r| r.set_folder_name.clone())
                 .unwrap_or_default(),
@@ -366,45 +397,66 @@ fn load_pin_set_metadata(
                 .unwrap_or_default(),
             lazer_uuid: fallback_row.and_then(|r| r.lazer_uuid.clone()),
             data_source: String::new(),
-        })
+        }
     }
 }
 
-fn load_verified_set_beatmaps(
+fn load_beatmaps_by_set_batch(
     conn: &rusqlite::Connection,
-    set_id: i64,
-    verified_md5s: &HashSet<String>,
-) -> Result<Vec<BbakBeatmapItem>, IpcError> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT md5, version, mode, id, stars FROM beatmaps WHERE beatmapset_id = ?1 ORDER BY stars ASC",
-        )
-        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
-    let rows = stmt
-        .query_map([set_id], |r| {
-            let md5: String = r.get(0)?;
-            let version: String = r.get(1)?;
-            let mode_str: String = r.get(2)?;
-            let bm_id: i64 = r.get(3)?;
-            let stars: f64 = r.get(4)?;
-            Ok(BbakBeatmapItem {
-                md5,
-                diff_name: version,
-                mode: mode_str_to_u8(&mode_str),
-                online_id: i32::try_from(bm_id).unwrap_or(0),
-                star_rating: stars,
+    set_ids: &[i64],
+) -> Result<HashMap<i64, Vec<BbakBeatmapItem>>, IpcError> {
+    let mut map: HashMap<i64, Vec<BbakBeatmapItem>> = HashMap::with_capacity(set_ids.len());
+    for chunk in set_ids.chunks(900) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT beatmapset_id, md5, version, mode, id, stars \
+             FROM beatmaps WHERE beatmapset_id IN ({placeholders}) \
+             ORDER BY beatmapset_id ASC, stars ASC"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                let set_id: i64 = r.get(0)?;
+                let md5: String = r.get(1)?;
+                let version: String = r.get(2)?;
+                let mode_str: String = r.get(3)?;
+                let bm_id: i64 = r.get(4)?;
+                let stars: f64 = r.get(5)?;
+                Ok((
+                    set_id,
+                    BbakBeatmapItem {
+                        md5,
+                        diff_name: version,
+                        mode: mode_str_to_u8(&mode_str),
+                        online_id: i32::try_from(bm_id).unwrap_or(0),
+                        star_rating: stars,
+                    },
+                ))
             })
-        })
-        .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
-
-    let mut out = Vec::new();
-    for item in rows {
-        let bm = item.map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
-        if verified_md5s.contains(&bm.md5.to_ascii_lowercase()) {
-            out.push(bm);
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        for item in rows {
+            let (set_id, bm) =
+                item.map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+            map.entry(set_id).or_default().push(bm);
         }
     }
-    Ok(out)
+    Ok(map)
+}
+
+fn filter_verified_set_beatmaps(
+    beatmaps_by_set: &HashMap<i64, Vec<BbakBeatmapItem>>,
+    set_id: i64,
+    verified_md5s: &HashSet<String>,
+) -> Vec<BbakBeatmapItem> {
+    beatmaps_by_set.get(&set_id).map_or_else(Vec::new, |items| {
+        items
+            .iter()
+            .filter(|bm| verified_md5s.contains(&bm.md5.to_ascii_lowercase()))
+            .cloned()
+            .collect()
+    })
 }
 
 fn display_set_name(artist: &str, title: &str, set_id: i64) -> String {
@@ -470,14 +522,25 @@ fn pin_custom_replay_dependencies(
             .push(idx);
     }
 
+    let unique_set_ids: Vec<i64> = grouped_pins
+        .keys()
+        .map(|(_, set_id, _)| *set_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if unique_set_ids.is_empty() {
+        return Ok(());
+    }
+
+    let db_set_meta_map = load_pin_set_metadata_batch(ctx.conn, &unique_set_ids)?;
+    let beatmaps_by_set = load_beatmaps_by_set_batch(ctx.conn, &unique_set_ids)?;
+
     let stable_songs_root = ctx
         .settings
         .osu_stable_dir
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .and_then(|dir| bb_fs::resolve_case_insensitive_child(Path::new(dir), "Songs").ok());
-
-    let mut lazer_cache: Option<(PathBuf, HashMap<String, LazerBeatmapSet>)> = None;
 
     for ((_, set_id, key_uuid), (source_client, pin_indices)) in grouped_pins {
         ctx.check_cancelled()?;
@@ -486,7 +549,7 @@ fn pin_custom_replay_dependencies(
             .beatmap_md5
             .to_ascii_lowercase();
         let fallback_row = row_by_md5.get(&first_md5).copied();
-        let mut meta = load_pin_set_metadata(ctx.conn, set_id, fallback_row)?;
+        let mut meta = build_pin_set_metadata(db_set_meta_map.get(&set_id), fallback_row);
         // A shared online set ID can refer to different local Lazer versions.
         // The score's UUID identifies the version whose MD5 we need to preserve.
         let score_lazer_uuid = if source_client == ClientSourceType::Lazer {
@@ -629,9 +692,13 @@ fn pin_custom_replay_dependencies(
                     Err("osu!stable Songs directory not found".to_string())
                 }
             } else {
-                if lazer_cache.is_none() {
+                if ctx.lazer_cache.beatmap_sets.is_none() {
                     if let Some(ref lazer_dir) = ctx.settings.osu_lazer_dir {
-                        let resolved = resolve_lazer_storage_dir(Path::new(lazer_dir));
+                        let resolved = ctx
+                            .lazer_cache
+                            .resolved_dir
+                            .clone()
+                            .unwrap_or_else(|| resolve_lazer_storage_dir(Path::new(lazer_dir)));
                         let sets = if let Some(reader) = ctx.lazer_reader_override {
                             reader.read_beatmapsets().map_err(|e| e.into_ipc_error())?
                         } else {
@@ -651,12 +718,21 @@ fn pin_custom_replay_dependencies(
                                 .read_beatmapsets()
                                 .map_err(|e| e.into_ipc_error())?
                         };
-                        let map = sets.into_iter().map(|s| (s.id.clone(), s)).collect();
-                        lazer_cache = Some((resolved, map));
+                        let map = Arc::new(sets.into_iter().map(|s| (s.id.clone(), s)).collect());
+                        ctx.lazer_cache.resolved_dir = Some(resolved);
+                        ctx.lazer_cache.beatmap_sets = Some(map);
+                    }
+                } else if ctx.lazer_cache.resolved_dir.is_none() {
+                    if let Some(ref lazer_dir) = ctx.settings.osu_lazer_dir {
+                        ctx.lazer_cache.resolved_dir =
+                            Some(resolve_lazer_storage_dir(Path::new(lazer_dir)));
                     }
                 }
 
-                if let Some((ref lazer_root, ref lazer_sets)) = lazer_cache {
+                if let (Some(ref lazer_root), Some(lazer_sets)) = (
+                    ctx.lazer_cache.resolved_dir.as_ref(),
+                    ctx.lazer_cache.beatmap_sets.as_ref(),
+                ) {
                     if let Some(ref uuid) = meta.lazer_uuid {
                         if let Some(lset) = lazer_sets.get(uuid) {
                             let (osz_dest, manifest_rel) = ctx
@@ -764,7 +840,7 @@ fn pin_custom_replay_dependencies(
                 }
             } else {
                 let verified_beatmaps =
-                    load_verified_set_beatmaps(ctx.conn, set_id, &verified_md5s)?;
+                    filter_verified_set_beatmaps(&beatmaps_by_set, set_id, &verified_md5s);
                 ctx.total_beatmaps += verified_beatmaps.len();
                 ctx.manifest_sets.push(BbakSetItemV3 {
                     id: manifest_id,
@@ -781,7 +857,8 @@ fn pin_custom_replay_dependencies(
             .iter()
             .any(|s| s.id == 0 && s.bundled_osz_file.as_deref() == Some(manifest_rel.as_str()))
         {
-            let verified_beatmaps = load_verified_set_beatmaps(ctx.conn, set_id, &verified_md5s)?;
+            let verified_beatmaps =
+                filter_verified_set_beatmaps(&beatmaps_by_set, set_id, &verified_md5s);
             ctx.total_beatmaps += verified_beatmaps.len();
             ctx.manifest_sets.push(BbakSetItemV3 {
                 id: 0,
@@ -951,8 +1028,14 @@ fn auto_populate_missing_score_caches(ctx: &mut MultiBackupContext<'_>) -> Resul
         if count == 0 {
             let lazer_scores_opt = if let Some(reader) = ctx.lazer_reader_override {
                 Some(reader.read_scores().map_err(|e| e.into_ipc_error())?)
+            } else if let Some(cached_scores) = ctx.lazer_cache.scores.take() {
+                Some(cached_scores)
             } else if let Some(ref lazer_dir) = ctx.settings.osu_lazer_dir {
-                let resolved = resolve_lazer_storage_dir(Path::new(lazer_dir));
+                let resolved = ctx
+                    .lazer_cache
+                    .resolved_dir
+                    .clone()
+                    .unwrap_or_else(|| resolve_lazer_storage_dir(Path::new(lazer_dir)));
                 let realm_path = bb_fs::resolve_case_insensitive_child(&resolved, "client.realm")
                     .map_err(|e| e.into_ipc_error())?;
                 if !realm_path.is_file() {

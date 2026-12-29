@@ -107,8 +107,12 @@ pub fn read_stable_db_header<P: AsRef<Path>>(
 ) -> Result<StableDbHeader, OsuDbError> {
     let p = path.as_ref();
     if check_process {
-        let parent = p.parent();
-        bb_fs::ensure_osu_not_running(parent)?;
+        let parent = p.parent().filter(|parent| !parent.as_os_str().is_empty());
+        bb_fs::ensure_osu_client_not_running(
+            bb_core::models::backup::ClientSourceType::Stable,
+            parent,
+            None,
+        )?;
     }
 
     let mut file = File::open(p)?;
@@ -150,8 +154,12 @@ pub fn read_stable_db<P: AsRef<Path>>(
 ) -> Result<StableDatabase, OsuDbError> {
     let p = path.as_ref();
     if check_process {
-        let parent = p.parent();
-        bb_fs::ensure_osu_not_running(parent)?;
+        let parent = p.parent().filter(|parent| !parent.as_os_str().is_empty());
+        bb_fs::ensure_osu_client_not_running(
+            bb_core::models::backup::ClientSourceType::Stable,
+            parent,
+            None,
+        )?;
     }
 
     let mut file = File::open(p)?;

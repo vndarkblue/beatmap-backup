@@ -141,11 +141,19 @@ pub(in crate::commands::multi_backup) fn export_skins_step(
             || ctx.request.source_client == ClientSourceType::Hybrid
         {
             if let Some(dir) = lazer_dir_path {
-                let resolved = resolve_lazer_storage_dir(dir);
+                let resolved = ctx
+                    .lazer_cache
+                    .resolved_dir
+                    .clone()
+                    .unwrap_or_else(|| resolve_lazer_storage_dir(dir));
                 let raw_skins = if let Some(reader) = ctx.lazer_reader_override {
                     reader.read_skins().map_err(|e| e.into_ipc_error())?
+                } else if let Some(cached_skins) = ctx.lazer_cache.skins.take() {
+                    cached_skins
                 } else {
-                    let realm_path = resolved.join("client.realm");
+                    let realm_path =
+                        bb_fs::resolve_case_insensitive_child(&resolved, "client.realm")
+                            .map_err(|e| e.into_ipc_error())?;
                     if !realm_path.is_file() {
                         return Err(IpcError::new(
                             ErrorCode::FileNotFound,

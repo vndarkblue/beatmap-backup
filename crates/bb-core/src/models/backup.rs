@@ -400,4 +400,6 @@ pub struct ScoreBackupPreviewDto {
     pub pinned_beatmap_count: usize,
     pub pinned_set_count: usize,
     pub pinned_estimated_bytes: u64,
+    #[serde(default)]
+    pub pinned_extra_bytes: u64,
 }

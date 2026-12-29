@@ -18,10 +18,20 @@ use bb_core::models::backup::{
 use bb_core::models::download::QueueItem;
 use bb_core::models::settings::AppSettings;
 use bb_fs::BundlePathAllocator;
+use bb_osu_db::lazer_realm::{LazerBeatmapSet, LazerScore, LazerSkin};
 use bb_osu_db::LazerDatabaseReader;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+#[derive(Debug, Default)]
+pub(in crate::commands::multi_backup) struct LazerRunCache {
+    pub resolved_dir: Option<PathBuf>,
+    pub beatmap_sets: Option<Arc<HashMap<String, LazerBeatmapSet>>>,
+    pub skins: Option<Vec<LazerSkin>>,
+    pub scores: Option<Vec<LazerScore>>,
+}
 
 pub(super) struct MultiBackupContext<'a> {
     pub conn: &'a mut rusqlite::Connection,
@@ -34,6 +44,7 @@ pub(super) struct MultiBackupContext<'a> {
     pub on_progress: &'a mut dyn FnMut(MultiBackupProgressPayload),
     pub lazer_reader_override: Option<&'a dyn LazerDatabaseReader>,
     pub process_guard_fn: &'a ProcessGuardFn,
+    pub lazer_cache: LazerRunCache,
     pub warnings: Vec<BackupSkippedItem>,
     pub total_archive_bytes: u64,
     pub manifest_sets: Vec<BbakSetItemV3>,

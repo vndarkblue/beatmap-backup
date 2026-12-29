@@ -48,6 +48,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
   const includeOrphanedAndExportedReplays = ref(false)
   const pinnedCustomCount = ref(0)
   const pinnedEstimatedBytes = ref(0)
+  const pinnedExtraBytes = ref(0)
   const totalScoresCount = ref(0)
   let scoresLoadSeq = 0
 
@@ -113,12 +114,20 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
 
   const canRunUnifiedExport = computed(() => {
     const hasSource = deps.stableBackup.value || deps.lazerBackup.value
+    const beatmapsActive =
+      includeBeatmaps.value &&
+      (isLiteMode.value
+        ? deps.backupOnlineIds.value
+        : deps.backupOnlineIds.value || deps.backupLocalBeatmaps.value)
+    const collectionsActive = includeCollections.value && effectiveCollectionCount.value > 0
+
     if (isLiteMode.value) {
-      return hasSource && (includeBeatmaps.value || includeCollections.value)
+      return hasSource && (beatmapsActive || collectionsActive)
     }
-    const hasAnyObject =
-      includeBeatmaps.value || includeSkins.value || includeScores.value || includeCollections.value
-    return hasSource && hasAnyObject
+
+    const skinsActive = includeSkins.value && effectiveSkinCount.value > 0
+    const scoresActive = includeScores.value
+    return hasSource && (beatmapsActive || skinsActive || scoresActive || collectionsActive)
   })
 
   const beatmapEstimateText = computed(() => {
@@ -202,8 +211,14 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
     if (!isLiteMode.value && includeSkins.value) {
       bytes += totalSkinsBytes.value
     }
-    if (includeScores.value && !isLiteMode.value && !deps.backupLocalBeatmaps.value) {
-      bytes += pinnedEstimatedBytes.value
+    const effectiveLocalBeatmaps =
+      includeBeatmaps.value && !isLiteMode.value && deps.backupLocalBeatmaps.value
+    if (includeScores.value && !isLiteMode.value) {
+      if (!effectiveLocalBeatmaps) {
+        bytes += pinnedEstimatedBytes.value
+      } else {
+        bytes += pinnedExtraBytes.value
+      }
     }
     if (bytes === 0) {
       return '< 1 MB'
@@ -290,6 +305,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
     if (!deps.stableBackup.value && !deps.lazerBackup.value) {
       pinnedCustomCount.value = 0
       pinnedEstimatedBytes.value = 0
+      pinnedExtraBytes.value = 0
       totalScoresCount.value = 0
       return
     }
@@ -303,16 +319,19 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
       if (preview) {
         pinnedCustomCount.value = preview.pinnedSetCount
         pinnedEstimatedBytes.value = preview.pinnedEstimatedBytes
+        pinnedExtraBytes.value = preview.pinnedExtraBytes ?? preview.pinnedEstimatedBytes
         totalScoresCount.value = preview.scoreCount ?? fallbackScoreCount
       } else {
         pinnedCustomCount.value = 0
         pinnedEstimatedBytes.value = 0
+        pinnedExtraBytes.value = 0
         totalScoresCount.value = fallbackScoreCount
       }
     } catch {
       if (seq !== scoresLoadSeq) return
       pinnedCustomCount.value = 0
       pinnedEstimatedBytes.value = 0
+      pinnedExtraBytes.value = 0
       totalScoresCount.value = fallbackScoreCount
     }
   }
@@ -322,6 +341,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
     if (!deps.stableBackup.value && !deps.lazerBackup.value) {
       pinnedCustomCount.value = 0
       pinnedEstimatedBytes.value = 0
+      pinnedExtraBytes.value = 0
       totalScoresCount.value = 0
       return
     }
@@ -367,6 +387,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
       })
       pinnedCustomCount.value = 0
       pinnedEstimatedBytes.value = 0
+      pinnedExtraBytes.value = 0
       totalScoresCount.value = 0
     }
   }
@@ -459,7 +480,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
         includeBeatmaps: includeBeatmaps.value,
         filterBeatmapsByCollections: false,
         backupOnlineIds: (includeBeatmaps.value && deps.backupOnlineIds.value) || includeCollections.value,
-        backupLocalBeatmaps: deps.backupLocalBeatmaps.value,
+        backupLocalBeatmaps: includeBeatmaps.value && deps.backupLocalBeatmaps.value,
         packageAllBeatmaps: false,
         backupSelectedMapReplays: includeScores.value,
         includeOrphanedAndExportedReplays: includeOrphanedAndExportedReplays.value,
@@ -536,6 +557,7 @@ export function useUnifiedBackup(deps: UseUnifiedBackupDeps) {
     includeOrphanedAndExportedReplays,
     pinnedCustomCount,
     pinnedEstimatedBytes,
+    pinnedExtraBytes,
     totalScoresCount,
     selectedSkinIds,
     mergeDuplicateSkins,

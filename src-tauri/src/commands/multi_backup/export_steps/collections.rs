@@ -4,8 +4,7 @@ use crate::commands::backup::{
 };
 use bb_core::error::{ErrorCode, IpcError};
 use bb_core::models::backup::{BbakSetItemV3, ClientSourceType};
-use rusqlite::OptionalExtension;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn append_collection_set_ids(ctx: &mut MultiBackupContext<'_>) -> Result<(), IpcError> {
     if !ctx.request.backup_online_ids {
@@ -24,19 +23,44 @@ pub(super) fn append_collection_set_ids(ctx: &mut MultiBackupContext<'_>) -> Res
         ctx.request.selected_collection_keys.as_deref(),
         &included,
     )?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+
+    let mut metadata_by_id: HashMap<i64, (String, String, String)> =
+        HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(900) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT id, artist, title, creator FROM beatmapsets WHERE id IN ({placeholders})"
+        );
+        let mut stmt = ctx
+            .conn
+            .prepare(&sql)
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    (
+                        r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    ),
+                ))
+            })
+            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+        for row_res in rows {
+            let (id, meta) =
+                row_res.map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
+            metadata_by_id.insert(id, meta);
+        }
+    }
+
     for id in ids {
         let manifest_id = i32::try_from(id)
             .map_err(|e| IpcError::new(ErrorCode::InvalidMetadata, e.to_string()))?;
-        let metadata: Option<(String, String, String)> = ctx
-            .conn
-            .query_row(
-                "SELECT artist, title, creator FROM beatmapsets WHERE id = ?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .map_err(|e| IpcError::new(ErrorCode::DatabaseError, e.to_string()))?;
-        let (artist, title, creator) = metadata.unwrap_or_default();
+        let (artist, title, creator) = metadata_by_id.remove(&id).unwrap_or_default();
         ctx.manifest_sets.push(BbakSetItemV3 {
             id: manifest_id,
             artist,

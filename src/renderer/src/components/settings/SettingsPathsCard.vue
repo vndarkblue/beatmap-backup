@@ -90,11 +90,13 @@ import PathField from '../common/PathField.vue'
 import flagGb from '../../assets/flags/gb.svg'
 import flagVn from '../../assets/flags/vn.svg'
 import flagJp from '../../assets/flags/jp.svg'
+import flagId from '../../assets/flags/id.svg'
 
 const flagMap: Record<string, string> = {
   gb: flagGb,
   vn: flagVn,
-  jp: flagJp
+  jp: flagJp,
+  id: flagId
 }
 
 const props = defineProps<{

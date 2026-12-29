@@ -9,6 +9,7 @@ electronLanguages:
   - en-US
   - vi
   - ja
+  - id
 compression: maximum
 directories:
   buildResources: build

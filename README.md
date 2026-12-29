@@ -23,7 +23,8 @@ Beatmap Backup
 <p align="center">
   <b>English</b> •
   <a href="README.vi.md">Tiếng Việt</a> •
-  <a href="README.ja.md">日本語</a>
+  <a href="README.ja.md">日本語</a> •
+  <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
 <p align="center">
@@ -169,7 +170,7 @@ beatmap-backup/
 │   │       ├── components/  # Vue components (Filter, Backup, Download, Settings, layout)
 │   │       │   └── filter/  # Beatmap filter criteria and results cards
 │   │       ├── composables/ # Reusable Vue composables (download queue, backup workflow)
-│   │       ├── i18n/        # Localized translations (en, vi, ja)
+│   │       ├── i18n/        # Localized translations (en, vi, ja, id)
 │   │       └── router.ts    # Vue Router configuration
 │   ├── services/            # Application logic (main process)
 │   │   ├── collection/      # collection.db and lazer collection reading

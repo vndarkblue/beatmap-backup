@@ -7,6 +7,7 @@ import {
 import en from '../../src/renderer/src/i18n/locales/en.json'
 import vi from '../../src/renderer/src/i18n/locales/vi.json'
 import ja from '../../src/renderer/src/i18n/locales/ja.json'
+import id from '../../src/renderer/src/i18n/locales/id.json'
 
 function createTranslator(localeData: Record<string, unknown>): TranslateFn {
   return (key: string, named?: Record<string, unknown>): string => {
@@ -47,7 +48,8 @@ describe('estimateFormatting', () => {
     const locales = [
       { name: 'en', t: createTranslator(en) },
       { name: 'vi', t: createTranslator(vi) },
-      { name: 'ja', t: createTranslator(ja) }
+      { name: 'ja', t: createTranslator(ja) },
+      { name: 'id', t: createTranslator(id) }
     ]
 
     it.each(locales)(
